@@ -1,0 +1,30 @@
+# Publica o app de bobinas (pasta bobinas/site/) no ramo "site-bobinas",
+# que a Hostinger implanta automaticamente na pasta do subdomínio bobinas.nc-melting.com.br.
+name: Publicar bobinas
+
+on:
+  push:
+    branches: [main]
+    paths: ['bobinas/site/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar-bobinas
+  cancel-in-progress: false
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Atualizar ramo "site-bobinas" com o conteúdo de bobinas/site/
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git subtree split --prefix bobinas/site -b site-bobinas-novo
+          git push --force origin site-bobinas-novo:site-bobinas
