@@ -1,3 +1,4 @@
+# App de bobinas (bobinas.nc-melting.com.br) — publicado em public_html/bobinas
 # Hostinger: força HTTPS e evita que o navegador guarde versões antigas das telas
 RewriteEngine On
 RewriteCond %{HTTPS} off
