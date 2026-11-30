@@ -3,7 +3,8 @@
 Publicado em **https://bobinas.nc-melting.com.br** (subdomínio na mesma hospedagem do NC).
 
 - `site/` — o que vai para o ar (`index.html` + `.htaccess`). Publicado sozinho: todo push na `main` que mexa em
-  `bobinas/site/` atualiza o ramo `site-bobinas`, que a Hostinger implanta na pasta do subdomínio.
+  `bobinas/site/` atualiza o ramo `site` (pasta `bobinas/` dele), que a Hostinger implanta em `public_html/bobinas` —
+  a pasta do subdomínio. É a mesma ligação GitHub → Hostinger do NC (a Hostinger só permite uma por site).
 - `fonte/` — código-fonte. Mexa em `fonte/pagina.html` (interface) e gere o site com:
   `cd bobinas/fonte && OUT=../site python3 build_site.py`
 - `fonte/shim-supabase.js` — login e banco (Supabase). O `shim-firebase.js` original continua disponível
