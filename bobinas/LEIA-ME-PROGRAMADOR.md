@@ -48,7 +48,7 @@ Só precisa de Python 3 para o build. Não há dependências npm.
 
 - Firebase 10.12.2 (compat): `firebase-app`, `firebase-auth`, `firebase-firestore`
 - qrcodejs 1.0.0 (cdnjs) — QR code da etiqueta de retalho. Se não carregar, a etiqueta sai sem QR.
-- Google Fonts: Barlow e Barlow Condensed (com fallback para Arial).
+- Google Fonts: Inter (opcional). A tipografia padrão do sistema é Arial/Helvetica, presente em qualquer computador; a Inter só entra se a Arial não existir.
 
 ## Modelo de dados (Firestore)
 
@@ -63,6 +63,9 @@ Correias Transportadoras e Correias Sincronizadoras PU LL. Mesma estrutura; o id
   "descricao": "M2PUF92PSF AE 1.3MM", "detalhe": "...", "dimensao": "3.300 x 150.000", "cor": "Branca",
   "estoqueMin": 75,                 // % de bobina
   "curva": "A",                     // A | B | C
+  "nivelManual": "",                // "" (automático) | crit | warn | ok  — sobrepõe o nível calculado
+  "sitManual": "",                  // "" (automática) | revisado | analise — sobrepõe a situação calculada
+  "revisaoData": "",                // data da revisão (quando sitManual = revisado)
   "bobinas":  [100, 50, 0, 0],      // Estoque Melting: % restante das bobinas 1..4 (0/25/50/75/100)
   "multilog": [0, 0, 0, 0],         // Entreposto Multilog, mesma regra
   "supply":   [0, 0, 0, 0],         // Compras no exterior ("Compras" na tela)
@@ -83,8 +86,8 @@ Correias Transportadoras e Correias Sincronizadoras PU LL. Mesma estrutura; o id
 ```
 
 Regras de negócio calculadas na tela (função `calc` em `pagina.html`):
-- saldo = soma de `bobinas`; **Crítico** se saldo ≤ `estoqueMin`; **Atenção** até +50 pontos acima; senão **OK**.
-- situação: *Aguardando análise de compras* (crítico/atenção sem pedido aberto), *Pedido em andamento*, *ETA vencida*, *Estoque OK*.
+- saldo = soma de `bobinas`; **OK** se saldo ≥ `estoqueMin`; **Atenção** se abaixo do mínimo; **Crítico** se 50 pontos (meia bobina) ou mais abaixo do mínimo. `nivelManual` preenchido substitui esse cálculo.
+- situação: *Aguardando análise de compras* (crítico/atenção sem pedido aberto), *Pedido em andamento*, *ETA vencida*, *Estoque OK*; `sitManual` = `revisado` mostra *Item revisado · data* (sai da fila de Suprimentos), `analise` força *Aguardando análise de compras*.
 - Multilog e Compras **não** entram no cálculo do nível.
 - `qtd` de um corte multiplica o **comprimento** (peças uma atrás da outra).
 
