@@ -423,6 +423,7 @@ function route() {
   }
   S.lastHash = h; S.draft = null; S.remoteChanged = false;
   document.body.classList.remove('nav-open');
+  document.body.classList.toggle('on-nova', h === '#/nova');   // esconde o "+ Nova NC" do topo na própria tela de Nova NC
   $('#modal-root').innerHTML = '';
   markNav();
   window.scrollTo(0, 0);
@@ -451,7 +452,7 @@ function renderOnline(list) {
   box.innerHTML = `<button class="online-btn" data-act="online-toggle" aria-label="Usuários online agora">
       <span class="online-n"><span class="online-dot"></span><b>${list.length}</b> online</span></button>
     <div class="online-pop" id="online-pop"><div class="online-h">${icon('users')} Online agora <small>${list.length}</small></div>
-      ${list.map(u => `<div class="online-row"><span class="online-dot"></span><span class="avatar sm" style="--pc:${PERFIS[u.perfil]?.color || '#93a7c0'}">${esc(initials(u.nome))}</span><div><b>${esc(u.nome)}${u.id === S.me?.id ? ' <small>(você)</small>' : ''}</b><small>${PERFIS[u.perfil]?.label || u.perfil}</small></div></div>`).join('')}
+      ${list.map(u => `<div class="online-row"><span class="online-dot"></span><b>${esc(u.nome)}</b></div>`).join('')}
       <p class="online-note">Ativos nos últimos 90 segundos.</p></div>`;
 }
 document.addEventListener('click', e => { if (!e.target.closest('#online')) $('#online')?.classList.remove('open'); });
@@ -620,24 +621,33 @@ function renderDashboard() {
   const att = open.filter(n => n.prazo && dayDiff(t, n.prazo) <= 7).sort((a, b) => a.prazo.localeCompare(b.prazo));
   const attRow = n => `<div class="att" data-act="open" data-id="${n.id}"><span class="num">${esc(n.numero)}</span><span class="tt">${esc(n.titulo)}</span><span class="who">${esc(n.responsavel || '—')}</span>${dueLabel(n)}</div>`;
 
+  // "Precisa de você": suas NCs vencidas ou vencendo em até 2 dias; gestão/Qualidade veem também todas as vencidas
+  const veGestao = ['admin', 'gestor', 'qualidade'].includes(S.me?.perfil);
+  const urg = open.filter(n => n.prazo && dayDiff(t, n.prazo) <= 2 && (isMine(n) || (veGestao && isOverdue(n))))
+    .sort((a, b) => (isMine(b) - isMine(a)) || a.prazo.localeCompare(b.prazo));
+  const urgRow = n => `<button class="urg-row" data-act="open" data-id="${n.id}"><span class="num">${esc(n.numero)}</span><span class="tt">${esc(n.titulo)}</span><span class="who">${isMine(n) ? 'com você' : esc(n.responsavel || '—')}</span>${dueLabel(n)}</button>`;
+
   v.innerHTML = `
-    <section class="card hero">
-      <div>
-        <p class="eyebrow">#qualidade<b>melting</b></p>
-        <h2>Olá, ${esc(first)}!</h2>
-        <p class="muted">Há <b style="color:var(--text)">${open.length}</b> não conformidade${open.length === 1 ? '' : 's'} em tratamento${over.length ? ` — <b class="txt-err">${over.length} com prazo vencido</b>` : ''}. ${mine.length ? `Você tem <b style="color:var(--glow2)">${mine.length}</b> pendência${mine.length === 1 ? '' : 's'}.` : ''}</p>
-      </div>
+    <section class="dash-head">
+      <h2>Olá, ${esc(first)}</h2>
+      <span class="muted"><b>${open.length}</b> em tratamento${mine.length ? ` · <b style="color:var(--glow2)">${mine.length}</b> com você` : ''}</span>
       <label class="dash-per">${icon('calendar')}<span>Período</span>
         <select data-dash-per>${perOpts.map(([k, l]) => `<option value="${k}" ${k === per ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
       </label>
     </section>
-    <div class="kpis">
+    ${urg.length ? `<section class="card urg">
+      <h3>${icon('alert')} Precisa de você <span class="urg-n">${urg.length}</span>
+        ${over.length ? `<button class="urg-all" data-act="goto-filter" data-k="only" data-v="vencidas">ver todas as vencidas →</button>` : ''}</h3>
+      <div class="urg-list">${urg.slice(0, 5).map(urgRow).join('')}</div>
+      ${urg.length > 5 ? `<p class="muted urg-more">+ ${urg.length - 5} outra(s) — veja em “Atenção aos prazos”, abaixo.</p>` : ''}
+    </section>` : `<section class="card urg ok"><h3>${icon('checkc')} Nada vencido com você</h3></section>`}
+    <div class="kpis${PLANO_ACAO ? '' : ' k5'}">
+      ${kpi('Prazo vencido', over.length, 'alert', over.length ? 'var(--err)' : '', over.length ? 'precisam de atenção' : 'tudo em dia', 'only', 'vencidas').replace('class="card kpi"', `class="card kpi${over.length ? ' kpi-alert' : ''}"`)}
       ${kpi('Em tratamento', open.length, 'list', '', `${ncs.length} no total`, 'status', 'abertas')}
-      ${kpi('Prazo vencido', over.length, 'alert', over.length ? 'var(--err)' : '', 'precisam de atenção', 'only', 'vencidas')}
       ${kpi('Registradas no período', newMonth, 'plus', '', perLabel)}
       ${kpi('Encerradas no período', closedMonth, 'checkc', 'var(--ok)', `${perLabel} · ${closed.length} no total`, 'status', 'encerrada')}
-      ${kpi('Tempo médio p/ encerrar', avg == null ? '—' : `${avg}<small style="font-size:14px;font-weight:600"> dias</small>`, 'clock', '', 'do registro ao encerramento')}
-      ${kpi('Ações pendentes', pend, 'target', pend ? 'var(--warn)' : '', `${reinc} NC${reinc === 1 ? '' : 's'} reincidente${reinc === 1 ? '' : 's'}`)}
+      ${kpi('Tempo médio p/ encerrar', avg == null ? '—' : `${avg}<small style="font-size:14px;font-weight:600"> dias</small>`, 'clock', '', `do registro ao encerramento${reinc ? ` · ${reinc} reincidente${reinc === 1 ? '' : 's'}` : ''}`)}
+      ${PLANO_ACAO ? kpi('Ações pendentes', pend, 'target', pend ? 'var(--warn)' : '', `${reinc} NC${reinc === 1 ? '' : 's'} reincidente${reinc === 1 ? '' : 's'}`) : ''}
     </div>
     <div class="dash-grid">
       <div class="card span-2"><h3>Tendência — 12 meses<span id="tend-range" class="tend-range"></span></h3>${monthlyChart()}</div>
@@ -1083,9 +1093,16 @@ const sec = (id, n, title, sub, body, right = '') =>
 
 function drawEditor() {
   const d = S.draft, st = d.status, canE = editable();
-  setTitle(S.isNew ? 'Registrar não conformidade' : d.numero);
-  const toc = [['ident', 'Identificação'], ['anexos', 'Evidências / anexos'], ['cont', 'Justificativa'], ['causa', 'Análise de causa'], ...(PLANO_ACAO ? [['acoes', 'Plano de ação 5W2H'], ['efic', 'Eficácia']] : []), ['enc', 'Encerramento'], ['log', 'Histórico de alterações']];
-  const nSec = id => toc.findIndex(t => t[0] === id) + 1;
+  setTitle(S.isNew ? 'Nova NC' : d.numero);
+  // Abertura (Rascunho): mostra só o que quem abre preenche; as seções das próximas etapas ficam recolhidas
+  const abertura = st === 'aberta' && canE;
+  const toc0 = [['ident', 'Identificação'], ['anexos', 'Evidências / anexos'], ['cont', 'Justificativa'], ['causa', 'Análise de causa'], ...(PLANO_ACAO ? [['acoes', 'Plano de ação 5W2H'], ['efic', 'Eficácia']] : []), ['enc', 'Encerramento'], ['log', 'Histórico de alterações']];
+  const nSec = id => toc0.findIndex(t => t[0] === id) + 1;
+  const toc = abertura ? toc0.filter(([id]) => id === 'ident' || id === 'anexos' || (id === 'log' && !S.isNew)) : toc0;
+  const futuras = [['cont', 'Justificativa do responsável', 'Responsável · etapa Em análise'], ['causa', 'Análise de causa (5 Porquês)', 'Responsável · etapa Em análise'],
+    ...(PLANO_ACAO ? [['acoes', 'Plano de ação (5W2H)', 'Responsável'], ['efic', 'Verificação de eficácia', 'Qualidade']] : []), ['enc', 'Encerramento', 'Qualidade · após autorização do gestor']];
+  const futurasHTML = abertura ? `<div class="sec-prox"><p class="sec-prox-h">${icon('clock')} Depois de enviar para análise — não precisa preencher agora</p>
+    ${futuras.map(([id, l, quem]) => `<div class="sec-prox-i"><i>${nSec(id)}</i><b>${l}</b><span>${quem}</span></div>`).join('')}</div>` : '';
 
   let banner = '';
   if (st === 'encerrada') banner = `<div class="banner ok">${icon('checkc')}<div>NC encerrada em <b>${fmtD(d.encerramento?.data)}</b> por ${esc(d.encerramento?.por || '—')}. Registro bloqueado para edição${isGestao() ? ' — use <b>Reabrir</b> se precisar alterar' : ''}.</div></div>`;
@@ -1114,12 +1131,15 @@ function drawEditor() {
       <div class="ed-sections"><fieldset class="lock" ${canE ? '' : 'disabled'}>
         ${secIdent()}
         ${sec('anexos', nSec('anexos'), 'Evidências e anexos', 'Fotos da peça/processo, nota fiscal, etiqueta, relatórios (imagens ou PDF) — já podem ser anexados na abertura.', `<div id="anexos-body">${anexosHTML()}</div>`)}
+        ${futurasHTML}
+        <div class="sec-futuras"${abertura ? ' hidden' : ''}>
         ${secCont(nSec('cont'))}
         ${secCausa(nSec('causa'))}
         ${PLANO_ACAO ? sec('acoes', nSec('acoes'), 'Plano de ação (5W2H)', 'O quê, por quê, onde, quem, quando, como e quanto custa — para eliminar a causa raiz.', `<div id="acoes-body">${acoesHTML()}</div>`, `<span id="acoes-prog">${acaoProg(d)}</span>`) : ''}
         ${PLANO_ACAO ? secEfic() : ''}
         ${secEnc(nSec('enc'))}
-      </fieldset>${secLog(nSec('log'))}</div>
+        </div>
+      </fieldset>${S.isNew ? '' : secLog(nSec('log'))}</div>
     </div>
     <div class="actionbar" id="actionbar">${actionbarHTML()}</div>`;
   bindDrop();
