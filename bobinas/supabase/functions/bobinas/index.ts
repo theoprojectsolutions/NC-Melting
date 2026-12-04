@@ -9,6 +9,7 @@
  *   - Qualquer pessoa pode criar o próprio acesso, mas só vê e altera os dados depois que a
  *     Gerência definir um perfil para ela (aba Acessos). O primeiro usuário vira Gerência (dono).
  *   - config/acessos: só a Gerência (ou o dono) altera; o campo "dono" é sempre preservado.
+ *   - Perfil "observador": só visualiza; qualquer gravação é recusada (code "readonly").
  */
 import postgres from 'npm:postgres@3.4.5';
 
@@ -93,7 +94,8 @@ async function acessos(db: Db) {
 }
 const papelDe = (cfg: Any, uid: string) => (cfg && isObj(cfg.papeis) ? cfg.papeis[uid] : null) || null;
 const liberado = (cfg: Any, uid: string) => !!(cfg && (cfg.dono === uid || papelDe(cfg, uid)));
-const gerencia = (cfg: Any, uid: string) => !!(cfg && (cfg.dono === uid || papelDe(cfg, uid) === 'gerencia'));
+const gerencia = (cfg: Any, uid: string) => !!(cfg && (papelDe(cfg, uid) === 'gerencia' || (cfg.dono === uid && papelDe(cfg, uid) !== 'observador')));
+const observador = (cfg: Any, uid: string) => papelDe(cfg, uid) === 'observador';
 
 async function nextRev(db: Db) {
   const [r] = await db`select nextval('bob.rev_seq') v`;
@@ -146,7 +148,7 @@ const meOut = (u: Any, cfg: Any) => ({
   isOwner: !!cfg && cfg.dono === u.id, papel: papelDe(cfg, u.id), liberado: liberado(cfg, u.id),
 });
 
-route('GET /status', async () => ({ ok: true, versao: '1.0-supabase' }), true);
+route('GET /status', async () => ({ ok: true, versao: '1.1-supabase' }), true);
 
 route('POST /signup', async ({ body }) => {
   const nome = str(body.nome).trim().slice(0, 80), email = str(body.email).trim().toLowerCase().slice(0, 120), senha = str(body.senha);
@@ -247,12 +249,13 @@ route('POST /doc', async ({ user, body }) => {
       if (id !== 'acessos' || op === 'delete' || !gerencia(cfg, user.id)) throw new ApiError(403, 'Somente a Gerência altera os acessos.', 'invalid_argument');
       const novo = op === 'update' ? { ...(cfg || {}), ...body.data } : { ...body.data };
       novo.papeis = isObj(novo.papeis) ? Object.fromEntries(Object.entries(novo.papeis)
-        .filter(([, p]) => ['gerencia', 'suprimentos', 'pcp'].includes(str(p)))) : {};
+        .filter(([, p]) => ['gerencia', 'suprimentos', 'pcp', 'observador'].includes(str(p)))) : {};
       if (cfg && cfg.dono) { novo.dono = cfg.dono; novo.papeis[cfg.dono] = novo.papeis[cfg.dono] || 'gerencia'; }
       await putDoc(t, 'config', 'acessos', novo);
       return { ok: true };
     }
     if (!liberado(cfg, user.id)) throw new ApiError(403, 'Seu acesso ainda não foi liberado pela Gerência.', 'invalid_argument');
+    if (observador(cfg, user.id)) throw new ApiError(403, 'Perfil observador: somente visualização.', 'readonly');
     if (op === 'delete') {
       await putDoc(t, col, id, null);
     } else if (op === 'set') {

@@ -110,7 +110,7 @@ Um documento por evento: `{ "ts": "ISO", "uid": "uid", "msg": "cadastrou o lote 
 (Existe um documento antigo `geral` com `itens:[...]`; a tela aceita os dois formatos.)
 
 ### `config/acessos`
-`{ "papeis": { "<uid>": "gerencia|suprimentos|pcp" }, "dono": "<uid>" }` — o primeiro usuário a entrar vira Gerência. Todos os perfis editam tudo; só a Gerência vê a aba Acessos.
+`{ "papeis": { "<uid>": "gerencia|suprimentos|pcp|observador" }, "dono": "<uid>" }` — o primeiro usuário a entrar vira Gerência. Gerência, Suprimentos e PCP editam tudo; só a Gerência vê a aba Acessos. **Observador** só visualiza: a interface esconde os botões de gravação e o objeto `db` é embrulhado para recusar `set/update/delete` (erro `readonly`). Para bloquear também no servidor, ajuste `firestore.rules` (ver comentário no arquivo).
 
 ### `usuarios/{uid}`
 `{ "nome": "...", "email": "...", "ultimoAcesso": "ISO" }` — perfil público para a busca de pessoas na aba Acessos (gravado pelo shim no login).
@@ -129,5 +129,6 @@ Um documento por evento: `{ "ts": "ISO", "uid": "uid", "msg": "cadastrou o lote 
 - Números de medida aceitam o padrão brasileiro ("100.000" = cem mil) — função `pnum`.
 - O lote do retalho é calculado no cliente (`max(seq)+1`); com muitos usuários simultâneos pode colidir. Se isso virar problema, gerar o número no servidor (Cloud Function ou transação).
 - A impressão direta (`window.print`) funciona no site, não dentro do Claude; por isso o botão principal da etiqueta é "Baixar PNG".
+- **Impressão da ficha (A4 retrato)**: botão "Imprimir ficha" na ficha da bobina. A função `printDoc()` monta o documento (`#printDoc`): página 1 com todos os dados, estoque, pedidos e resumo dos mapas; depois **uma página por bobina** que tenha material ou cortes, com características, tabela de fracionamentos e o mapa (mesmo SVG da tela, via `mapSvg()` com cores resolvidas por `printColors()`). No site usa `window.print()` com `@page A4`; dentro do Claude gera PDF com html2canvas + jsPDF (cdnjs) e baixa.
 - Tema claro/escuro por `data-theme` no `<html>`, salvo no `localStorage` (`nitta-tema`).
 - `fonte/pagina.html` carrega sozinho dentro do Claude (artefato) usando o banco do próprio Claude; no site, o mesmo arquivo roda sobre o shim. Mantenha as duas coisas compatíveis: não chame nada que não exista na API `claude.use` descrita acima.

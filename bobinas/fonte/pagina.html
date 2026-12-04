@@ -104,6 +104,9 @@ select.pillsel{border:1px solid currentColor;cursor:pointer;appearance:none;-web
 select.pillsel option{text-transform:none;font-family:var(--f-body,inherit);color:var(--fg);background:var(--surface)}
 .sitsel{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.sitsel input[type=date]{border:1px solid var(--line);background:var(--surface-2);color:var(--fg);border-radius:8px;padding:5px 8px;font:inherit}
 .p-cy{background:var(--cyan-soft);color:var(--cyan)}
+/* perfil observador: esconde ações de gravação */
+html[data-ro] .btn.primary:not(#etqDown),html[data-ro] .btn.danger,html[data-ro] [data-rtbx],html[data-ro] [data-rtdel],html[data-ro] [data-rtest],html[data-ro] #rfSave,html[data-ro] #addDente,html[data-ro] [data-ddel],html[data-ro] [data-dmove],html[data-ro] #btnImp,html[data-ro] #btnNew,html[data-ro] .pvbox{display:none!important}
+html[data-ro] #rfForm input,html[data-ro] #rfForm select,html[data-ro] #rfForm textarea{pointer-events:none;opacity:.75}
 
 /* termômetro de 4 bobinas */
 .coils{display:inline-flex;gap:4px;align-items:flex-end}
@@ -328,9 +331,9 @@ textarea.imp{width:100%;min-height:160px;border:1px solid var(--line);border-rad
 .etqopts select,.etqopts input{border:1px solid var(--line);background:var(--surface-2);border-radius:9px;padding:7px 10px}
 #etqPrint{display:none}
 @media print{
-  body *{visibility:hidden!important}
-  #etqPrint,#etqPrint *{visibility:visible!important}
-  #etqPrint{display:block!important;position:fixed;inset:0;margin:0;padding:0;background:#fff}
+  html:not(.pf) body *{visibility:hidden!important}
+  html:not(.pf) #etqPrint,html:not(.pf) #etqPrint *{visibility:visible!important}
+  html:not(.pf) #etqPrint{display:block!important;position:fixed;inset:0;margin:0;padding:0;background:#fff}
   #etqPrint img{display:block;width:100%;height:100%;object-fit:contain}
   @page{size:100mm 60mm;margin:0}
 }
@@ -425,7 +428,7 @@ textarea.imp{width:100%;min-height:160px;border:1px solid var(--line);border-rad
         <div class="f" style="margin-top:8px"><label for="rqD">Descrição / material (opcional)</label><input id="rqD" placeholder="Ex.: CC 12 AK" list="rqDL"><datalist id="rqDL"></datalist></div>
         <div id="rqOut" style="margin-top:14px"></div>
       </div>
-      <div class="panel c7">
+      <div class="panel c7" id="rfForm">
         <h3>Cadastrar retalho</h3>
         <p class="sub">O número do lote é gerado automaticamente em sequência</p>
         <div class="rtform">
@@ -483,7 +486,7 @@ textarea.imp{width:100%;min-height:160px;border:1px solid var(--line);border-rad
         <p class="sub">Busque um colega da organização e atribua o perfil.</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <input id="accQ" type="search" placeholder="Nome ou e-mail" style="flex:1 1 220px;border:1px solid var(--line);background:var(--surface-2);border-radius:10px;padding:8px 12px" aria-label="Buscar pessoa">
-          <select id="accRole" style="border:1px solid var(--line);background:var(--surface-2);border-radius:10px;padding:8px 12px" aria-label="Perfil"><option value="gerencia">Gerência</option><option value="suprimentos">Suprimentos</option><option value="pcp">PCP</option></select>
+          <select id="accRole" style="border:1px solid var(--line);background:var(--surface-2);border-radius:10px;padding:8px 12px" aria-label="Perfil"><option value="gerencia">Gerência</option><option value="suprimentos">Suprimentos</option><option value="pcp">PCP</option><option value="observador">Observador (só visualiza)</option></select>
         </div>
         <div id="accSugg"></div>
         <div id="accList" style="margin-top:12px"></div>
@@ -559,7 +562,7 @@ const coilsHTML = (arr, lg, col) => `<span class="coils${lg ? " lg" : ""}" aria-
 const pill = ([t, c]) => `<span class="pill ${c}">${esc(t)}</span>`;
 
 // Todos os perfis editam e visualizam tudo; só fica sem edição quem a plataforma bloqueia (compartilhado como Visualizador).
-const isPCP = () => canWriteData !== false;
+const isPCP = () => canWriteData !== false && role !== "observador";
 const isSup = () => isPCP();
 
 // ---------- toast ----------
@@ -888,9 +891,154 @@ function freeRects(L, C, rects, maxN = 24) {
   return out;
 }
 const nearStep = v => STEPS.reduce((a, b) => Math.abs(b - v) < Math.abs(a - v) ? b : a, 0);
-function renderMapViz() {
-  const box = $("#mapSvg"); if (!box || !draft) return;
-  const m = draft.mapas[mapTab]; const { L, C, ds, cols, usedW, pct, cutPct, rects, sobrepoe, fora, availMM } = mapNums(m);
+// ---------- impressão da ficha (A4 retrato) ----------
+const PRINT_COLORS = { ok: "#047857", crit: "#C8102E", warn: "#B14E07", cyan: "#0369A1", info: "#5B4FD9", brand: "#0B4F8A", fg: "#0C1B2E", muted: "#5A6B82", line: "#D9E2EE", lime: "#6E9400", surface: "#FFFFFF", "surface-2": "#F5F8FC" };
+const hex2rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+// troca var(--x) e color-mix(...) por cores literais, para o PDF e para impressoras sem suporte a CSS moderno
+function printColors(svg) {
+  const mix = (a, pa, b) => { const A = hex2rgb(a), B = b === "transparent" ? null : hex2rgb(b); if (!B) return `rgba(${A.join(",")},${(pa / 100).toFixed(2)})`; const t = pa / 100; return `rgb(${A.map((v, i) => Math.round(v * t + B[i] * (1 - t))).join(",")})`; };
+  return svg
+    .replace(/color-mix\(in srgb, var\(--([\w-]+)\) (\d+)%, (transparent|var\(--([\w-]+)\))\)/g, (_, a, pa, b, bn) => mix(PRINT_COLORS[a] || "#000000", +pa, b === "transparent" ? "transparent" : (PRINT_COLORS[bn] || "#000000")))
+    .replace(/var\(--([\w-]+)\)/g, (_, n) => PRINT_COLORS[n] || "#000000");
+}
+const pv = v => esc(String(v ?? "").trim() || "—");
+function printDoc(b) {
+  const c = calc(b), ml = (b.multilog || [0,0,0,0]).map(n => +n || 0), sp = (b.supply || [0,0,0,0]).map(n => +n || 0);
+  const now = new Date(), quando = now.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+  const quem = (me && me.name) || "—";
+  const dL = pnum((String(b.dimensao || "").split(/x/i)[0] || "")), dC = pnum((String(b.dimensao || "").split(/x/i)[1] || ""));
+  const mapas = [0, 1, 2, 3].map(i => { const m = (b.mapas || [])[i]; return m ? { largura: m.largura ?? dL, comprimento: m.comprimento ?? dC, dentes: m.dentes || [] } : { largura: dL, comprimento: dC, dentes: [] }; });
+  const infos = mapas.map((m, i) => ({ m, i, r: mapSvg(m, i, false) }));
+  const comMapa = infos.filter(x => x.r.ds.length || (c.arr[x.i] > 0 && x.r.L && x.r.C)); // só bobinas com material ou com cortes lançados
+  const total = 1 + comMapa.length;
+  const head = (sub) => `<div class="ph"><img src="${window.LOGO_AZUL || ""}" alt="Melting"><div class="pht"><b>Gestão de Estoque de Bobinas</b><span>${esc(sub)}</span></div><div class="phr"><b>ID ${esc(b.codigo)}</b><span>${esc(b.descricao || "")}</span></div></div>`;
+  const foot = (n) => `<div class="pf"><span>Impresso em ${quando} por ${esc(quem)}</span><span>Setor Nitta · Melting</span><span>Página ${n} de ${total}</span></div>`;
+  const field = (l, v, cls = "") => `<div class="pfld ${cls}"><label>${l}</label><div>${v}</div></div>`;
+  const bar = (v, col) => `<div class="pbar"><i style="width:${Math.min(100, v)}%;background:${col}"></i></div><b>${v}%</b>`;
+  const linhaEst = (nome, arr, col) => `<tr><th>${nome}</th>${arr.map(v => `<td><div class="pcell">${bar(v, col)}</div></td>`).join("")}<td class="tot">${arr.reduce((a, n) => a + n, 0)}%</td></tr>`;
+  const peds = [...(b.pedidos || [])].sort((a, z) => (z.dataPC || "").localeCompare(a.dataPC || ""));
+  const stTxt = { aberto: "Em aberto", recebido: "Recebido", cancelado: "Cancelado" };
+  const nivelCol = { crit: PRINT_COLORS.crit, warn: PRINT_COLORS.warn, ok: PRINT_COLORS.ok }[c.nivel];
+  const sitCol = { analise: PRINT_COLORS.crit, pedido: PRINT_COLORS.info, atraso: PRINT_COLORS.warn, ok: PRINT_COLORS.ok, revisado: PRINT_COLORS.ok }[c.sit];
+  let pages = `<section class="a4">${head("Ficha da bobina")}
+    <div class="psec">Dados cadastrais</div>
+    <div class="pgrid">
+      ${field("Page", pv(b.page))}${field("ID", `<b>${pv(b.codigo)}</b>`)}${field("Supplier code", pv(b.supplierCode))}${field("Curva ABC", pv(b.curva || "C"))}
+      ${field("Descrição Meltpower", `<b>${pv(b.descricao)}</b>`, "s2")}${field("Dimensão da bobina (mm)", pv(b.dimensao))}${field("Cor", pv(b.cor))}
+      ${field("Descrição detalhada", pv(b.detalhe), "s4")}
+      ${field("Estoque mínimo", `${c.min}% de bobina`)}${field("Nível", `<span class="ptag" style="color:${nivelCol};border-color:${nivelCol}">${NIVEL[c.nivel][0]}</span>${c.nivelManual ? ' <small>(definido manualmente)</small>' : ""}`)}
+      ${field("Situação", `<span class="ptag" style="color:${sitCol};border-color:${sitCol}">${esc(c.sitLabel[0])}</span>${c.sitManual ? ' <small>(definida manualmente)</small>' : ""}`, "s2")}
+    </div>
+    <div class="psec">Estoque · % restante por bobina</div>
+    <table class="ptab est"><thead><tr><th></th><th>Bobina 1</th><th>Bobina 2</th><th>Bobina 3</th><th>Bobina 4</th><th>Total</th></tr></thead><tbody>
+      ${linhaEst("Estoque Melting", c.arr, nivelCol)}${linhaEst("Entreposto Multilog", ml, PRINT_COLORS.cyan)}${linhaEst("Compras (exterior)", sp, PRINT_COLORS.info)}
+    </tbody></table>
+    <div class="ptot"><div><label>Saldo Melting</label><b style="color:${nivelCol}">${c.total}%</b></div><div><label>Mínimo</label><b>${c.min}%</b></div><div><label>Equivale a</label><b>${(c.total / 100).toLocaleString("pt-BR")} bob.</b></div><div><label>Total geral</label><b>${c.total + ml.reduce((a, n) => a + n, 0) + sp.reduce((a, n) => a + n, 0)}%</b></div><div><label>Próx. ETA</label><b>${c.proxEta ? fmtD(c.proxEta) : "—"}</b></div></div>
+    <div class="psec">Pedidos de compra</div>
+    ${peds.length ? `<table class="ptab"><thead><tr><th>Data PC</th><th>Nº PC</th><th>ETD</th><th>ETA</th><th>Status</th><th>Observações</th></tr></thead><tbody>${peds.map(p => `<tr><td>${fmtD(p.dataPC)}</td><td><b>${pv(p.nPC)}</b></td><td>${fmtD(p.etd)}</td><td>${fmtD(p.eta)}</td><td>${stTxt[p.status] || pv(p.status)}</td><td class="l">${pv(p.obs)}</td></tr>`).join("")}</tbody></table>` : `<div class="pnone">Nenhum pedido de compra lançado.</div>`}
+    <div class="psec">Resumo dos mapas das bobinas</div>
+    <table class="ptab"><thead><tr><th>Bobina</th><th>Estoque</th><th>Largura × comprimento</th><th>Fracionamentos</th><th>Disponível</th><th>Área disponível</th></tr></thead><tbody>
+      ${infos.map(({ m, i, r }) => `<tr><td><b>Bobina ${i + 1}</b></td><td>${c.arr[i]}%</td><td>${r.L && r.C ? `${nf(r.L)} × ${nf(r.C)} mm` : "—"}</td><td>${r.ds.length}</td><td>${r.L && r.C ? nf(Math.round(r.pct * 10) / 10) + "%" : "—"}</td><td>${r.L && r.C ? nf(r.availMM) + " mm²" : "—"}</td></tr>`).join("")}
+    </tbody></table>
+    ${(b.historico || "").trim() ? `<div class="psec">Histórico geral</div><div class="phist">${esc(b.historico)}</div>` : ""}
+    ${foot(1)}</section>`;
+  comMapa.forEach(({ m, i, r }, k) => {
+    const posTxt = d => d.fim ? "Final da bobina" : d.emp ? "Remontar" : (d.px != null && d.py != null) ? "Livre" : "Ao lado";
+    const ladoTxt = { esq: "Esquerdo", centro: "Central", dir: "Direito" };
+    pages += `<section class="a4">${head(`Mapa da bobina ${i + 1}`)}
+      <div class="ptot mapa"><div><label>Largura</label><b>${nf(r.L)} mm</b></div><div><label>Comprimento</label><b>${nf(r.C)} mm</b></div><div><label>Estoque Melting</label><b style="color:${nivelCol}">${c.arr[i]}%</b></div><div><label>Disponível p/ corte</label><b style="color:${PRINT_COLORS.ok}">${nf(Math.round(r.pct * 10) / 10)}%</b></div><div><label>Área disponível</label><b>${nf(r.availMM)} mm²</b></div><div><label>Largura usada</label><b>${nf(r.usedW)} / ${nf(r.L)} mm</b></div></div>
+      ${r.ds.length ? `<table class="ptab small"><thead><tr><th>Nº</th><th>Pedido de venda</th><th>Qtd</th><th>Largura (mm)</th><th>Comprimento (mm)</th><th>Área (mm²)</th><th>Posição</th><th>Lado</th></tr></thead><tbody>
+        ${r.ds.map((d, n) => `<tr><td>${n + 1}º</td><td>${pv(d.pv)}</td><td>${d.q || 1}</td><td>${nf(d.lu)}</td><td>${nf(d.cu)}${(d.q || 1) > 1 ? ` <small>(${d.q} × ${nf(d.cu)} = ${nf(d.c)})</small>` : ""}</td><td>${nf(d.lu * d.c)}</td><td>${posTxt(d)}</td><td>${ladoTxt[d.lado] || "Esquerdo"}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="pnone">Nenhum fracionamento lançado — bobina inteira.</div>`}
+      <div class="pmap">${printColors(r.svg)}</div>
+      <div class="pleg"><span><i style="background:rgba(4,120,87,.25);outline:1px solid rgba(4,120,87,.5)"></i>Disponível para corte</span><span><i style="background:${PRINT_COLORS.crit}"></i>Fracionado (não existe mais)</span>${r.livres && r.livres.length ? `<span>Maiores áreas livres: ${r.livres.slice(0, 4).map(f => `${nf(f.w)} × ${nf(f.h)} mm`).join(" · ")}</span>` : ""}</div>
+      ${r.sobrepoe || r.fora ? `<div class="pwarn">⚠ ${r.sobrepoe ? "há cortes sobrepostos" : ""}${r.sobrepoe && r.fora ? " · " : ""}${r.fora ? "há corte passando da largura da bobina" : ""}</div>` : ""}
+      ${foot(k + 2)}</section>`;
+  });
+  return pages;
+}
+const PRINT_CSS = `
+#printDoc{font-family:Arial,Helvetica,sans-serif;color:#0C1B2E;font-size:11pt;line-height:1.35}
+#printDoc .a4{width:210mm;min-height:297mm;height:297mm;box-sizing:border-box;padding:12mm 13mm 14mm;background:#fff;position:relative;overflow:hidden;page-break-after:always;break-after:page;display:flex;flex-direction:column}
+#printDoc .a4:last-child{page-break-after:auto;break-after:auto}
+#printDoc .ph{display:flex;align-items:center;gap:12px;border-bottom:2.5px solid #0B4F8A;padding-bottom:8px;margin-bottom:10px}
+#printDoc .ph img{height:28px;width:auto}
+#printDoc .pht{border-left:1px solid #D9E2EE;padding-left:12px;display:flex;flex-direction:column}
+#printDoc .pht b{font-size:13pt;color:#0B4F8A}#printDoc .pht span{font-size:9.5pt;color:#5A6B82}
+#printDoc .phr{margin-left:auto;text-align:right;display:flex;flex-direction:column}
+#printDoc .phr b{font-size:15pt}#printDoc .phr span{font-size:9.5pt;color:#5A6B82;max-width:70mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#printDoc .psec{font-size:10pt;font-weight:700;color:#0B4F8A;text-transform:uppercase;letter-spacing:.06em;margin:11px 0 6px;padding-bottom:3px;border-bottom:1px solid #D9E2EE}
+#printDoc .pgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px 10px}
+#printDoc .pfld label{display:block;font-size:8pt;color:#5A6B82;text-transform:uppercase;letter-spacing:.04em}
+#printDoc .pfld div{font-size:10.5pt;min-height:14pt;border-bottom:1px dotted #D9E2EE;padding:1px 0 2px}
+#printDoc .pfld small{color:#5A6B82;font-size:8pt}
+#printDoc .s2{grid-column:span 2}#printDoc .s4{grid-column:span 4}
+#printDoc .ptag{display:inline-block;border:1.5px solid;border-radius:999px;padding:0 8px;font-weight:700;font-size:9.5pt;line-height:15pt}
+#printDoc .ptab{width:100%;min-width:0;border-collapse:collapse;font-size:9.5pt;table-layout:auto}
+#printDoc .ptab th{position:static}
+#printDoc tbody tr{cursor:default}#printDoc tbody tr:hover{background:transparent}
+#printDoc .ptab th,#printDoc .ptab td{border:1px solid #D9E2EE;padding:4px 6px;text-align:center;vertical-align:middle}
+#printDoc .ptab th{background:#F5F8FC;color:#5A6B82;font-size:8.5pt;text-transform:uppercase;letter-spacing:.03em}
+#printDoc .ptab td.l{text-align:left}#printDoc .ptab.est th:first-child{text-align:left;color:#0C1B2E;font-size:9.5pt;text-transform:none;letter-spacing:0}
+#printDoc .ptab td.tot{font-weight:700}
+#printDoc .ptab.small{font-size:9pt}#printDoc .ptab small{color:#5A6B82;font-size:8pt}
+#printDoc .pcell{display:flex;align-items:center;gap:6px;justify-content:center}
+#printDoc .pbar{width:60px;height:8px;border-radius:4px;background:#EEF3F9;border:1px solid #D9E2EE;overflow:hidden}
+#printDoc .pbar i{display:block;height:100%}
+#printDoc .ptot{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;padding:8px 12px;border:1px solid #D9E2EE;border-radius:6px;background:#F5F8FC}
+#printDoc .ptot label{display:block;font-size:8pt;color:#5A6B82;text-transform:uppercase;letter-spacing:.04em}
+#printDoc .ptot b{font-size:14pt}
+#printDoc .ptot.mapa{margin:0 0 8px;justify-content:space-between;gap:8px}#printDoc .ptot.mapa b{font-size:12pt}#printDoc .ptot.mapa label{font-size:7.5pt}
+#printDoc .pnone{color:#5A6B82;font-size:9.5pt;padding:4px 0}
+#printDoc .phist{white-space:pre-wrap;font-size:9.5pt;border:1px solid #D9E2EE;border-radius:6px;padding:6px 8px;max-height:40mm;overflow:hidden}
+#printDoc .pmap{flex:1;min-height:0;display:flex;justify-content:center;align-items:center;margin-top:6px}
+#printDoc .pmap svg{height:100%;max-height:168mm;width:auto;max-width:100%}
+#printDoc .pleg{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;font-size:8.5pt;color:#5A6B82;margin-top:4px}
+#printDoc .pleg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+#printDoc .pwarn{color:#B14E07;font-weight:700;font-size:9pt;text-align:center;margin-top:4px}
+#printDoc .pf{position:absolute;left:13mm;right:13mm;bottom:7mm;display:flex;justify-content:space-between;font-size:8pt;color:#5A6B82;border-top:1px solid #D9E2EE;padding-top:4px}
+#printDoc svg text{fill:#5A6B82;font-family:Arial,Helvetica,sans-serif;font-size:12px}
+#printDoc svg .lbl{fill:#0C1B2E;font-weight:600}
+@media screen{#printDoc{position:absolute;left:-10000px;top:0;width:210mm;visibility:hidden}#printDoc.render{visibility:visible}}
+@page ficha{size:A4 portrait;margin:0}
+@media print{html:not(.pf) #printDoc{display:none!important}html.pf body>*:not(#printDoc){display:none!important}html.pf #printDoc{position:static;width:auto;visibility:visible}html.pf #printDoc .a4{page:ficha}html.pf body{background:#fff}html.pf body::before{display:none}}
+`;
+let printLibs = null;
+function loadScript(src) { return new Promise((ok, err) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => err(new Error("lib")); document.head.appendChild(s); }); }
+async function imprimirFicha(btn) {
+  if (!draft) return;
+  readInputs();
+  let box = $("#printDoc"); if (!box) { box = document.createElement("div"); box.id = "printDoc"; document.body.appendChild(box); const st = document.createElement("style"); st.textContent = PRINT_CSS; document.head.appendChild(st); }
+  box.innerHTML = printDoc(draft);
+  const dl = await claude.use("downloads"); const nome = `ficha-bobina-${String(draft.codigo || "nova").replace(/[^\w-]+/g, "_")}.pdf`;
+  if (!dl) { const h = document.documentElement, pg = document.body.appendChild(Object.assign(document.createElement("style"), { textContent: "@page{size:A4 portrait;margin:0}" })); h.classList.add("pf"); const fim = () => { h.classList.remove("pf"); pg.remove(); }; addEventListener("afterprint", fim, { once: true }); window.print(); return; } // site: impressão direta pelo navegador (classe "pf" separa da impressão de etiqueta)
+  // dentro do Claude: gera o PDF e baixa
+  btn.disabled = true; const txt = btn.textContent; btn.textContent = "Gerando PDF…";
+  try {
+    if (!printLibs) { await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"); await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"); printLibs = true; }
+    box.classList.add("render");
+    const pdf = new window.jspdf.jsPDF({ unit: "mm", format: "a4", orientation: "portrait", compress: true });
+    const pages = $$("#printDoc .a4");
+    for (let i = 0; i < pages.length; i++) {
+      const cv = await window.html2canvas(pages[i], { scale: 2, backgroundColor: "#ffffff", logging: false, useCORS: true });
+      if (i) pdf.addPage();
+      pdf.addImage(cv.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, 210, 297);
+    }
+    box.classList.remove("render");
+    await dl.save({ filename: nome, data: pdf.output("blob") });
+    toast(`Ficha ${draft.codigo} baixada em PDF (${pages.length} página${pages.length > 1 ? "s" : ""} A4).`);
+  } catch (e) {
+    box.classList.remove("render");
+    if (e && e.code === "declined") { /* usuário cancelou */ }
+    else { toast("Não foi possível gerar o PDF; baixando a ficha em HTML para imprimir pelo navegador."); try { const html = `<!doctype html><html lang="pt-BR" class="pf"><head><meta charset="utf-8"><title>Ficha ${esc(draft.codigo)}</title><style>${PRINT_CSS.replace(/@media screen\{[^}]*\}[^}]*\}/, "")}body{margin:0;background:#eee}#printDoc .a4{margin:8mm auto;box-shadow:0 2px 12px rgba(0,0,0,.2)}@media print{#printDoc .a4{margin:0;box-shadow:none}}</style></head><body><div id="printDoc">${box.innerHTML}</div><script>setTimeout(()=>window.print(),400)<\/script></body></html>`; await dl.save({ filename: nome.replace(/\.pdf$/, ".html"), data: new Blob([html], { type: "text/html" }) }); } catch (e2) {} }
+  }
+  btn.disabled = false; btn.textContent = txt;
+}
+
+// Desenho do mapa de uma bobina (usado na ficha e na impressão). Devolve o SVG e os números calculados.
+function mapSvg(m, idx, interativo) {
+  const { L, C, ds, cols, usedW, pct, cutPct, rects, sobrepoe, fora, availMM } = mapNums(m);
+  const drag = interativo && isSup();
   const W = 800, H = 820, pl = 84, pr = 66, pt = 20, pb = 62, iw = W - pl - pr, ih = H - pt - pb;
   const Lx = Math.max(L, usedW) || 1, rawC = Math.max(C, ...cols.map(cl => cl.len), ...ds.filter(d => d.fim).map(d => d.c), 1);
   let stepC = 20000; while (rawC / stepC > 15) stepC *= 2; // escala de 20.000 mm
@@ -908,7 +1056,7 @@ function renderMapViz() {
   const COL = ["var(--cyan)", "var(--info)", "var(--ok)", "var(--warn)", "var(--brand)", "var(--crit)"];
   rects.forEach(r => {
     const d = r.d, i = d.i, col = "var(--crit)", rx = xs(r.x), rw = Math.max(1, xs(r.x + r.w) - rx), ry = Y(r.y + r.h), rh = ys(r.h), cx = rx + rw / 2, cy = ry + rh / 2;
-    g += `<g class="cutg${isSup() ? " drag" : ""}" data-ri="${i}"><title>${isSup() ? "Arraste para posicionar" : ""}</title><rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="url(#mapCut)" stroke="${col}" stroke-width="2"/>`;
+    g += `<g class="cutg${drag ? " drag" : ""}" data-ri="${i}"><title>${drag ? "Arraste para posicionar" : ""}</title><rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="url(#mapCut)" stroke="${col}" stroke-width="2"/>`;
     const t = `${i + 1}º${d.pv ? " · PV " + esc(d.pv) : ""} · ${d.q > 1 ? d.q + "× " : ""}${nf(d.lu)} × ${nf(d.cu)} mm`;
     // várias correias iguais: uma após a outra no comprimento, com a divisória de cada peça
     for (let k = 1; k < d.q; k++) { const ly = Y(r.y + k * d.cu); g += `<line x1="${rx}" x2="${rx + rw}" y1="${ly}" y2="${ly}" stroke="var(--crit)" stroke-width="1.5" stroke-dasharray="5 3"/>`; }
@@ -934,7 +1082,12 @@ function renderMapViz() {
   // seta do sentido de corte (do 0 para cima)
   g += `<defs><marker id="arrUp" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--lime)"/></marker></defs><line x1="${W - 22}" x2="${W - 22}" y1="${base - 4}" y2="${top + 22}" stroke="var(--lime)" stroke-width="6" stroke-linecap="round" marker-end="url(#arrUp)"/><text transform="translate(${W - 42} ${top + ih / 2}) rotate(-90)" text-anchor="middle" style="fill:var(--lime);font-weight:800;font-size:18px;letter-spacing:.14em">SENTIDO DE CORTE</text>`;
   g += `<text transform="translate(${Math.max(16, x0D - 72)} ${pt + ih / 2}) rotate(-90)" text-anchor="middle">comprimento (mm)</text>`;
-  box.innerHTML = L || ds.length ? `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Mapa da bobina ${mapTab + 1}">${g}</svg><div class="legend" style="justify-content:center"><span><i style="--c:color-mix(in srgb, var(--ok) 25%, transparent);outline:1px solid color-mix(in srgb, var(--ok) 50%, transparent)"></i>Disponível</span><span><i style="--c:var(--crit)"></i>Fracionado (não existe mais)</span>${isSup() && ds.length ? `<span>Arraste um corte para posicioná-lo</span>` : ""}</div>` : `<div class="empty"><h4>Informe a largura e o comprimento</h4>Depois adicione os fracionamentos (cortes) da bobina.</div>`;
+  return { svg: L || ds.length ? `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Mapa da bobina ${idx + 1}">${g}</svg>` : "", L, C, ds, cols, usedW, pct, cutPct, rects, sobrepoe, fora, availMM, livres, Lx, Cy, iwD, ih };
+}
+function renderMapViz() {
+  const box = $("#mapSvg"); if (!box || !draft) return;
+  const m = draft.mapas[mapTab]; const { svg, L, C, ds, cols, usedW, pct, cutPct, rects, sobrepoe, fora, availMM, livres, Lx, Cy, iwD, ih } = mapSvg(m, mapTab, true);
+  box.innerHTML = L || ds.length ? svg + `<div class="legend" style="justify-content:center"><span><i style="--c:color-mix(in srgb, var(--ok) 25%, transparent);outline:1px solid color-mix(in srgb, var(--ok) 50%, transparent)"></i>Disponível</span><span><i style="--c:var(--crit)"></i>Fracionado (não existe mais)</span>${isSup() && ds.length ? `<span>Arraste um corte para posicioná-lo</span>` : ""}</div>` : `<div class="empty"><h4>Informe a largura e o comprimento</h4>Depois adicione os fracionamentos (cortes) da bobina.</div>`;
   // arrastar e soltar os cortes no mapa
   const svgEl = box.querySelector("svg");
   if (svgEl && isSup()) svgEl.querySelectorAll(".cutg").forEach(el => el.addEventListener("pointerdown", ev => {
@@ -1018,7 +1171,7 @@ function drawSheet(confirmDel) {
     <div class="side" style="--s:${s[2]}">${esc(s[0])}</div>
     <div class="sbody">
       <div class="shead"><div><div class="flabel">Ficha da bobina</div><h3>${novo ? "Nova bobina" : esc(draft.codigo) + " · " + esc(draft.descricao)}</h3></div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select class="pill pillsel ${NIVEL[c.nivel][1]}" data-k="nivelManual" aria-label="Nível" title="Nível (automático pelo saldo × mínimo, ou definido manualmente)" ${dis}><option value="" ${c.nivelManual ? "" : "selected"}>${NIVEL[c.nivelAuto][0]} (automático)</option>${["crit","warn","ok"].map(k => `<option value="${k}" ${c.nivelManual === k ? "selected" : ""}>${NIVEL[k][0]}</option>`).join("")}</select><button class="btn" id="xClose" aria-label="Fechar">Fechar ✕</button></div></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select class="pill pillsel ${NIVEL[c.nivel][1]}" data-k="nivelManual" aria-label="Nível" title="Nível (automático pelo saldo × mínimo, ou definido manualmente)" ${dis}><option value="" ${c.nivelManual ? "" : "selected"}>${NIVEL[c.nivelAuto][0]} (automático)</option>${["crit","warn","ok"].map(k => `<option value="${k}" ${c.nivelManual === k ? "selected" : ""}>${NIVEL[k][0]}</option>`).join("")}</select>${novo ? "" : `<button class="btn" id="xPrint" title="Ficha completa com os mapas das bobinas, em A4 retrato">🖨 Imprimir ficha</button>`}<button class="btn" id="xClose" aria-label="Fechar">Fechar ✕</button></div></div>
       <div class="fgrid">
         <div class="f"><label for="f-page">Page</label><input id="f-page" data-k="page" value="${esc(draft.page)}" placeholder="Nº da página" ${dis}></div>
         <div class="f"><label for="f-codigo">ID</label><input id="f-codigo" data-k="codigo" value="${esc(draft.codigo)}" ${dis}></div>
@@ -1115,6 +1268,7 @@ function readInputs() {
 $("#modal").addEventListener("click", async e => {
   const t = e.target;
   if (t.id === "ov" || t.id === "xClose" || t.id === "xCancel") return requestClose();
+  if (t.id === "xPrint") return imprimirFicha(t);
   if (t.id === "askCont" || t.id === "askWrap") return $("#askWrap")?.remove();
   if (t.id === "askDiscard") return closeModal();
   if (t.id === "askSave") { $("#askWrap")?.remove(); return save($("#xSave") || { disabled: false }, true); }
@@ -1323,7 +1477,7 @@ document.addEventListener("input", e => {
   if (["rqL", "rqC", "rqD"].includes(e.target.id)) { rqSel = null; consultaRetalho(); }
   if (e.target.id === "rfMot") e.target.classList.remove("invalid");
 });
-function errMsg(err) { return err?.code === "invalid_argument" ? "Sem permissão para salvar esta alteração." : err?.code === "quota_exceeded" ? "Limite do banco atingido." : "Não foi possível salvar. Tente de novo."; }
+function errMsg(err) { return err?.code === "readonly" ? "Perfil observador: somente visualização." : err?.code === "invalid_argument" ? "Sem permissão para salvar esta alteração." : err?.code === "quota_exceeded" ? "Limite do banco atingido." : "Não foi possível salvar. Tente de novo."; }
 
 function diffMsgs(a, b) {
   const m = [];
@@ -1427,7 +1581,7 @@ async function renderAcessos() {
   if (!ids.length) { $("#accList").innerHTML = `<div class="note">Nenhum perfil atribuído. Quem não tem perfil aparece como Usuário, com o mesmo acesso completo.</div>`; return; }
   const ps = user ? await user.profiles(ids) : {};
   $("#accList").innerHTML = ids.map(id => { const p = ps[id] || {}; return `<div class="acc-row"><img src="${esc(p.avatarUrl || "")}" alt=""><span class="n"></span>
-    <select data-accrole="${esc(id)}" style="border:1px solid var(--line);background:var(--surface-2);border-radius:9px;padding:6px 10px" aria-label="Perfil"><option value="gerencia" ${cfg.papeis[id] === "gerencia" ? "selected" : ""}>Gerência</option><option value="suprimentos" ${cfg.papeis[id] === "suprimentos" ? "selected" : ""}>Suprimentos</option><option value="pcp" ${cfg.papeis[id] === "pcp" ? "selected" : ""}>PCP</option></select>
+    <select data-accrole="${esc(id)}" style="border:1px solid var(--line);background:var(--surface-2);border-radius:9px;padding:6px 10px" aria-label="Perfil"><option value="gerencia" ${cfg.papeis[id] === "gerencia" ? "selected" : ""}>Gerência</option><option value="suprimentos" ${cfg.papeis[id] === "suprimentos" ? "selected" : ""}>Suprimentos</option><option value="pcp" ${cfg.papeis[id] === "pcp" ? "selected" : ""}>PCP</option><option value="observador" ${cfg.papeis[id] === "observador" ? "selected" : ""}>Observador (só visualiza)</option></select>
     <button class="btn" data-accdel="${esc(id)}">Remover</button></div>`; }).join("");
   $$("#accList .acc-row").forEach((r, i) => { r.querySelector(".n").textContent = (ps[ids[i]] || {}).name || "Pessoa sem nome visível"; });
 }
@@ -1448,15 +1602,18 @@ document.addEventListener("click", e => {
 document.addEventListener("change", e => { const s = e.target.closest("[data-accrole]"); if (s) savePapeis({ ...(cfg.papeis || {}), [s.dataset.accrole]: s.value }, "Perfil atualizado"); });
 
 // ---------- papel ----------
-const ROLE_LBL = { admin: "PCP · Administrador", pcp: "PCP", suprimentos: "Suprimentos", gerencia: "Gerência Industrial", usuario: "Usuário" };
+const ROLE_LBL = { admin: "PCP · Administrador", pcp: "PCP", suprimentos: "Suprimentos", gerencia: "Gerência Industrial", usuario: "Usuário", observador: "Observador · somente leitura" };
 function computeRole(admin) {
   const assigned = me.id && cfg.papeis ? cfg.papeis[me.id] : null;
   role = assigned || (admin ? "admin" : "usuario");
   $("#meRole").textContent = ROLE_LBL[role];
   // Só a Gerência (e o proprietário, para cadastrar a primeira pessoa) cria e altera usuários
-  canManage = !!me.isOwner || assigned === "gerencia";
+  canManage = assigned === "gerencia" || (!!me.isOwner && assigned !== "observador");
   $("#tabAcc").hidden = !canManage;
   if (!canManage && state.view === "acessos") go("dash");
+  // Observador: só visualiza. Esconde ações de edição e bloqueia qualquer gravação no banco.
+  document.documentElement.toggleAttribute("data-ro", role === "observador");
+  if (role === "observador" && db && !db.__ro) { const real = db; const bloq = async () => { throw { code: "readonly" }; }; const wrapDoc = r => ({ ...r, id: r.id, path: r.path, get: (...a) => r.get(...a), onSnapshot: (...a) => r.onSnapshot(...a), set: bloq, update: bloq, delete: bloq }); db = { __ro: true, doc: p => wrapDoc(real.doc(p)), collection: p => { const c = real.collection(p); return { ...c, path: c.path, get: (...a) => c.get(...a), onSnapshot: (...a) => c.onSnapshot(...a), doc: id => wrapDoc(c.doc(id)) }; } }; }
 }
 
 // ---------- boot ----------
