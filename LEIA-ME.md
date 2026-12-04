@@ -68,7 +68,9 @@ Rascunho (opcional, só quem abriu vê) → Em análise → Aguardando autoriza�
 
 - **Históricos** (menu lateral): NCs encerradas (a partir do dia seguinte ao encerramento) e canceladas, com filtros e exportação para Excel.
 - **Notificações**: o sino no canto superior direito mostra as mensagens lidas e não lidas; quando uma NC chega para você, aparece um aviso na tela.
-- **Usuários online**: ao lado do sino aparece só a quantidade ("● 5 online"); passe o mouse (ou toque, no celular) para ver todos os conectados com o perfil.
+- **Usuários online**: ao lado do sino aparece só a quantidade ("● 5 online"); passe o mouse (ou toque, no celular) para ver o nome de quem está conectado.
+- **Painel**: no topo, a faixa **"Precisa de você"** lista as suas NCs vencidas ou que vencem em até 2 dias (Administrador, Gestor e Qualidade veem também todas as vencidas); o indicador **Prazo vencido** vem primeiro, em vermelho.
+- **Nova NC**: quem abre vê só **Identificação** e **Evidências e anexos**; as etapas seguintes (Justificativa, Análise de causa, Encerramento) aparecem recolhidas, com quem preenche cada uma, e se abrem depois do envio para análise.
 - **Painel**: quadros Por origem, Por setor, Por responsável, Top 20 clientes e Custo da não qualidade mostram quantidade (ou valor) e percentual do período escolhido.
 - **Configurações → Setor responsável pela NC**: adicione ou exclua setores como nas Origens (é a mesma lista da tabela Setores / áreas).
 - **Usuários → Logs de acesso** (Administrador e Gestor): entradas, saídas, tentativas com erro e todas as alterações feitas no sistema, com exportação para Excel.

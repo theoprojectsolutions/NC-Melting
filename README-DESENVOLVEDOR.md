@@ -1,9 +1,18 @@
 # Melting · Gestão de Não Conformidades — Guia do desenvolvedor
 
 Sistema web multiusuário para registro e tratamento de Não Conformidades (NCs), usado na rede interna (LAN).
-Versão do servidor: **2.0** · Data deste pacote: **24/11/2026**.
+Versão do servidor: **2.0** · Data deste pacote: **04/12/2026**.
 
 ---
+
+## Novidades de 04/12/2026 (só front-end: `public/app.js` e `public/styles.css`)
+
+- **Painel**: o "hero" virou o cabeçalho de uma linha `.dash-head` (saudação + contagem + período). Nova faixa **"Precisa de você"** (`.urg`, linhas `.urg-row` com `data-act="open"`): NCs abertas com prazo em até 2 dias que são do usuário (`isMine`) ou, para admin/gestor/qualidade, qualquer vencida; ordena as do usuário primeiro, mostra 5. Sem itens, mostra o estado verde `.urg.ok`.
+- **Indicadores**: "Prazo vencido" primeiro (`.kpi-alert` quando > 0). "Ações pendentes" só aparece com `PLANO_ACAO = true`; sem ele a grade usa `.kpis.k5` (5 colunas) e as reincidentes vão para o subtítulo do Tempo médio.
+- **Nova NC / rascunho** (`drawEditor`): com `status === 'aberta'` e edição permitida, as seções Justificativa, Causa, (5W2H, Eficácia) e Encerramento continuam no DOM, mas dentro de `.sec-futuras[hidden]`; no lugar aparece o quadro `.sec-prox` com quem preenche cada uma. O índice lateral mostra só Identificação/Anexos. Histórico não é desenhado em NC nova. Numeração das seções usa a lista completa (`toc0`).
+- **Topo**: na rota `#/nova` o `body` recebe `.on-nova`, que esconde o botão "+ Nova NC"; título da página "Nova NC". No celular (≤ 720px) o título corta com reticências, o botão vira só "+" e o online mostra ponto + número (antes o topo tinha 504px numa tela de 390px).
+- **Usuários online**: a lista (`.online-row`) mostra só o ponto verde e o nome (sem avatar, perfil nem "(você)").
+- **Contraste**: `--dim` passou de `#5f7593` para `#7d92ad` no tema escuro (4,2:1 → ~5,7:1) e para `#56697f` no claro.
 
 ## Novidades de 24/11/2026
 
