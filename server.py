@@ -15,9 +15,12 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -142,6 +145,14 @@ CREATE TABLE IF NOT EXISTS notificacoes(
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, data TEXT NOT NULL, titulo TEXT NOT NULL, texto TEXT DEFAULT '',
   nc_id TEXT DEFAULT '', ref TEXT DEFAULT '', de TEXT DEFAULT '', lida INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_notif_user ON notificacoes(user_id, id);
+CREATE TABLE IF NOT EXISTS pareceres(
+  id TEXT PRIMARY KEY, numero TEXT NOT NULL UNIQUE, ano INTEGER NOT NULL, seq INTEGER NOT NULL, status TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1, criado_em TEXT NOT NULL, criado_por TEXT DEFAULT '', updated_at TEXT NOT NULL,
+  data TEXT NOT NULL, pdf BLOB, pdf_em TEXT);
+CREATE TABLE IF NOT EXISTS parecer_fotos(
+  id TEXT PRIMARY KEY, parecer_id TEXT NOT NULL REFERENCES pareceres(id) ON DELETE CASCADE, ordem INTEGER NOT NULL DEFAULT 0,
+  legenda TEXT DEFAULT '', tipo TEXT NOT NULL, tamanho INTEGER NOT NULL, conteudo BLOB NOT NULL, criado_em TEXT NOT NULL, por TEXT);
+CREATE INDEX IF NOT EXISTS ix_pfotos ON parecer_fotos(parecer_id, ordem);
 """
 
 
@@ -960,6 +971,313 @@ def r_anexo_del(h, con, user, body, q, id):
     return {'ok': True}
 
 
+# ---------------------------------------------------------------- Relatórios da Qualidade (Parecer de Qualidade)
+# Documento técnico que a Qualidade emite para o cliente (reclamação, NC, divergência, anormalidade).
+# Rascunho -> Emitido. Ao emitir, o PDF é gerado (Edge/Chrome em modo headless) e arquivado no banco.
+PARECER_VE = ('admin', 'gestor', 'qualidade')
+PARECER_EDITA = ('admin', 'qualidade')
+PARECER_TEXTOS = ('dataEmissao', 'nfPedido', 'cliente', 'codCliente', 'contato', 'produto', 'quantidade', 'lote', 'emitente',
+                  'recebidoEm', 'tipo', 'descricao', 'analise', 'procedencia', 'conclusao', 'disposicao', 'recomendacoes',
+                  'responsavel', 'aprovacao', 'ncNumero')
+PARECER_OBRIG = [('cliente', 'Cliente'), ('produto', 'Produto'), ('tipo', 'Tipo de ocorrência'), ('descricao', '01 Descrição da reclamação'),
+                 ('analise', '02 Análise técnica'), ('procedencia', 'Procedência'), ('conclusao', '03 Conclusão'),
+                 ('disposicao', 'Disposição'), ('recomendacoes', '04 Disposição e recomendações'), ('responsavel', 'Responsável pela análise')]
+PRINT_TOKENS = {}   # token -> (id do parecer, expira): acesso de uso curto para o navegador que gera o PDF
+SERVER_URL = 'http://127.0.0.1:8080'
+
+
+def parecer_ve(user):
+    if user['perfil'] not in PARECER_VE:
+        raise ApiError(403, 'Somente Qualidade, Gestor e Administrador acessam os Relatórios da Qualidade.')
+
+
+def parecer_edita(user):
+    if user['perfil'] not in PARECER_EDITA:
+        raise ApiError(403, 'Somente a Qualidade e o Administrador preenchem os Relatórios da Qualidade.')
+
+
+def parecer_limpa(body):
+    d = {k: str(body.get(k) or '').strip()[:20000] for k in PARECER_TEXTOS}
+    return d
+
+
+def parecer_load(con, pid):
+    r = con.execute('SELECT * FROM pareceres WHERE id=?', (pid,)).fetchone()
+    if not r:
+        raise ApiError(404, 'Relatório não encontrado.')
+    return r
+
+
+def parecer_fotos_meta(con, pid):
+    return [{'id': f['id'], 'legenda': f['legenda'] or '', 'ordem': f['ordem'], 'tamanho': f['tamanho']}
+            for f in con.execute('SELECT id,legenda,ordem,tamanho FROM parecer_fotos WHERE parecer_id=? ORDER BY ordem, criado_em', (pid,))]
+
+
+def parecer_out(con, r, completo=True):
+    d = json.loads(r['data'])
+    out = {k: d.get(k, '') for k in PARECER_TEXTOS}
+    out.update(id=r['id'], numero=r['numero'], status=r['status'], version=r['version'], criadoEm=r['criado_em'],
+               criadoPor=r['criado_por'] or '', updatedAt=r['updated_at'], pdfEm=r['pdf_em'] or '',
+               emitidoEm=d.get('emitidoEm', ''), emitidoPor=d.get('emitidoPor', ''))
+    if completo:
+        out['fotos'] = parecer_fotos_meta(con, r['id'])
+        out['historico'] = d.get('historico', [])
+    else:
+        out['nFotos'] = con.execute('SELECT COUNT(*) FROM parecer_fotos WHERE parecer_id=?', (r['id'],)).fetchone()[0]
+    return out
+
+
+def parecer_hist(d, user, acao):
+    d.setdefault('historico', []).append({'data': now_iso(), 'usuario': user['nome'], 'acao': acao})
+
+
+def token_ok(q, pid):
+    t = (q.get('t') or [''])[0]
+    v = PRINT_TOKENS.get(t) if t else None
+    return bool(v and v[0] == pid and v[1] > time.time())
+
+
+def acha_navegador():
+    """Edge (vem com o Windows) ou Chrome, usados em modo headless para gerar o PDF."""
+    pf, pf86, la = os.environ.get('PROGRAMFILES', ''), os.environ.get('PROGRAMFILES(X86)', ''), os.environ.get('LOCALAPPDATA', '')
+    cands = [Path(pf86) / 'Microsoft/Edge/Application/msedge.exe', Path(pf) / 'Microsoft/Edge/Application/msedge.exe',
+             Path(pf) / 'Google/Chrome/Application/chrome.exe', Path(pf86) / 'Google/Chrome/Application/chrome.exe',
+             Path(la) / 'Google/Chrome/Application/chrome.exe']
+    for c in cands:
+        if str(c) and c.is_file():
+            return str(c)
+    for n in ('msedge', 'chrome', 'google-chrome', 'chromium', 'chromium-browser'):
+        w = shutil.which(n)
+        if w:
+            return w
+    return None
+
+
+def gera_pdf(pid):
+    exe = acha_navegador()
+    if not exe:
+        raise ApiError(503, 'Este servidor não tem Edge nem Chrome para gerar o PDF. Use Imprimir e escolha “Salvar como PDF”.')
+    tok = secrets.token_urlsafe(24)
+    PRINT_TOKENS[tok] = (pid, time.time() + 180)
+    try:
+        with tempfile.TemporaryDirectory(prefix='melting-pdf-') as td:
+            out = Path(td) / 'parecer.pdf'
+            cmd = [exe, '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+                   f'--user-data-dir={Path(td) / "perfil"}', '--no-pdf-header-footer', '--run-all-compositor-stages-before-draw',
+                   '--virtual-time-budget=20000', f'--print-to-pdf={out}', f'{SERVER_URL}/parecer.html?id={pid}&t={tok}&pdf=1']
+            flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+            try:
+                subprocess.run(cmd, timeout=120, capture_output=True, creationflags=flags)
+            except subprocess.TimeoutExpired:
+                raise ApiError(504, 'O navegador demorou demais para gerar o PDF. Tente novamente.')
+            if not out.is_file() or out.stat().st_size < 2000:
+                raise ApiError(503, 'Não foi possível gerar o PDF neste servidor. Use Imprimir e escolha “Salvar como PDF”.')
+            return out.read_bytes()
+    finally:
+        PRINT_TOKENS.pop(tok, None)
+        for k in [k for k, v in PRINT_TOKENS.items() if v[1] < time.time()]:
+            PRINT_TOKENS.pop(k, None)
+
+
+def nome_pdf(r):
+    d = json.loads(r['data'])
+    cli = re.sub(r'[^\w .-]+', '', d.get('cliente') or '').strip()[:40]
+    return f"Parecer {r['numero'].replace('/', '-')}{(' - ' + cli) if cli else ''}.pdf"
+
+
+@route('GET', '/api/pareceres')
+def r_pareceres(h, con, user, body, q):
+    parecer_ve(user)
+    rows = con.execute('SELECT * FROM pareceres ORDER BY ano DESC, seq DESC').fetchall()
+    return {'pareceres': [parecer_out(con, r, False) for r in rows], 'podeEditar': user['perfil'] in PARECER_EDITA,
+            'pdfServidor': bool(acha_navegador())}
+
+
+@route('GET', '/api/pareceres/(?P<id>[\\w-]+)')
+def r_parecer_get(h, con, user, body, q, id):
+    parecer_ve(user)
+    return {'parecer': parecer_out(con, parecer_load(con, id))}
+
+
+@route('POST', '/api/pareceres')
+def r_parecer_new(h, con, user, body, q):
+    parecer_edita(user)
+    d = parecer_limpa(body)
+    d['dataEmissao'] = d['dataEmissao'] or today()
+    d['emitente'] = d['emitente'] or user['nome']
+    ano = int(d['dataEmissao'][:4]) if re.match(r'^\d{4}-', d['dataEmissao']) else date.today().year
+    with tx(con):
+        seq = (con.execute('SELECT MAX(seq) FROM pareceres WHERE ano=?', (ano,)).fetchone()[0] or 0) + 1
+        numero = f'MEL-QLD-{seq:03d}/{ano % 100:02d}'
+        pid = secrets.token_hex(8)
+        parecer_hist(d, user, 'Relatório criado')
+        con.execute('INSERT INTO pareceres(id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    (pid, numero, ano, seq, 'rascunho', 1, now_iso(), user['nome'], now_iso(), json.dumps(d, ensure_ascii=False)))
+        audit(con, h, user, 'Relatório Qualidade', f'Criou o parecer {numero}', d.get('cliente', ''), ref=numero)
+    return {'parecer': parecer_out(con, parecer_load(con, pid))}
+
+
+@route('PUT', '/api/pareceres/(?P<id>[\\w-]+)')
+def r_parecer_put(h, con, user, body, q, id):
+    parecer_edita(user)
+    with tx(con):
+        r = parecer_load(con, id)
+        if r['status'] != 'rascunho':
+            raise ApiError(409, 'Este parecer já foi emitido. Reabra-o para corrigir.')
+        if body.get('version') and int(body['version']) != r['version']:
+            raise ApiError(409, 'Outra pessoa alterou este parecer enquanto você editava. Recarregue para ver a versão atual.')
+        old = json.loads(r['data'])
+        d = parecer_limpa(body)
+        d['historico'] = old.get('historico', [])
+        mud = [k for k in PARECER_TEXTOS if (old.get(k) or '') != d[k]]
+        if mud:
+            parecer_hist(d, user, 'Relatório alterado')
+        con.execute('UPDATE pareceres SET data=?, version=version+1, updated_at=? WHERE id=?',
+                    (json.dumps(d, ensure_ascii=False), now_iso(), id))
+        if mud:
+            audit(con, h, user, 'Relatório Qualidade', f"Alterou o parecer {r['numero']}", ', '.join(mud)[:300], ref=r['numero'])
+    return {'parecer': parecer_out(con, parecer_load(con, id))}
+
+
+@route('POST', '/api/pareceres/(?P<id>[\\w-]+)/emitir')
+def r_parecer_emitir(h, con, user, body, q, id):
+    parecer_edita(user)
+    with tx(con):
+        r = parecer_load(con, id)
+        if r['status'] != 'rascunho':
+            raise ApiError(409, 'Este parecer já foi emitido.')
+        d = json.loads(r['data'])
+        falta = [lbl for k, lbl in PARECER_OBRIG if not str(d.get(k) or '').strip()]
+        if falta:
+            raise ApiError(422, 'Preencha antes de emitir: ' + ', '.join(falta) + '.', campos=[k for k, _ in PARECER_OBRIG if not str(d.get(k) or '').strip()])
+        d['emitidoEm'], d['emitidoPor'] = now_iso(), user['nome']
+        parecer_hist(d, user, 'Parecer emitido')
+        con.execute("UPDATE pareceres SET status='emitido', data=?, version=version+1, updated_at=?, pdf=NULL, pdf_em=NULL WHERE id=?",
+                    (json.dumps(d, ensure_ascii=False), now_iso(), id))
+        audit(con, h, user, 'Relatório Qualidade', f"Emitiu o parecer {r['numero']}", d.get('cliente', ''), ref=r['numero'])
+    aviso = ''
+    try:   # arquiva o PDF do documento emitido; se falhar, ele é gerado de novo no primeiro download
+        pdf = gera_pdf(id)
+        con.execute('UPDATE pareceres SET pdf=?, pdf_em=? WHERE id=?', (pdf, now_iso(), id))
+    except ApiError as e:
+        aviso = e.msg
+    return {'parecer': parecer_out(con, parecer_load(con, id)), 'aviso': aviso}
+
+
+@route('POST', '/api/pareceres/(?P<id>[\\w-]+)/reabrir')
+def r_parecer_reabrir(h, con, user, body, q, id):
+    parecer_edita(user)
+    motivo = str(body.get('motivo') or '').strip()[:500]
+    with tx(con):
+        r = parecer_load(con, id)
+        if r['status'] != 'emitido':
+            raise ApiError(409, 'Este parecer não está emitido.')
+        d = json.loads(r['data'])
+        parecer_hist(d, user, 'Parecer reaberto para correção' + (f': {motivo}' if motivo else ''))
+        d['emitidoEm'] = d['emitidoPor'] = ''
+        con.execute("UPDATE pareceres SET status='rascunho', data=?, version=version+1, updated_at=?, pdf=NULL, pdf_em=NULL WHERE id=?",
+                    (json.dumps(d, ensure_ascii=False), now_iso(), id))
+        audit(con, h, user, 'Relatório Qualidade', f"Reabriu o parecer {r['numero']}", motivo, ref=r['numero'])
+    return {'parecer': parecer_out(con, parecer_load(con, id))}
+
+
+@route('DELETE', '/api/pareceres/(?P<id>[\\w-]+)')
+def r_parecer_del(h, con, user, body, q, id):
+    if user['perfil'] != 'admin':
+        raise ApiError(403, 'Somente o administrador exclui relatórios.')
+    with tx(con):
+        r = parecer_load(con, id)
+        con.execute('DELETE FROM pareceres WHERE id=?', (id,))
+        audit(con, h, user, 'Relatório Qualidade', f"Excluiu o parecer {r['numero']}", json.loads(r['data']).get('cliente', ''), ref=r['numero'])
+    return {'ok': True}
+
+
+@route('POST', '/api/pareceres/(?P<id>[\\w-]+)/fotos')
+def r_parecer_foto_add(h, con, user, body, q, id):
+    parecer_edita(user)
+    tipo, raw = decode_data_url(body.get('data'))
+    if tipo not in ('image/jpeg', 'image/png', 'image/webp'):
+        raise ApiError(415, 'Use uma imagem (JPG, PNG ou WEBP).')
+    if len(raw) > MAX_FILE:
+        raise ApiError(413, f'Imagem maior que {MAX_FILE // 1024 // 1024} MB.')
+    with tx(con):
+        r = parecer_load(con, id)
+        if r['status'] != 'rascunho':
+            raise ApiError(409, 'Este parecer já foi emitido. Reabra-o para trocar as fotos.')
+        ordem = (con.execute('SELECT MAX(ordem) FROM parecer_fotos WHERE parecer_id=?', (id,)).fetchone()[0] or 0) + 1
+        fid = secrets.token_hex(8)
+        con.execute('INSERT INTO parecer_fotos(id,parecer_id,ordem,legenda,tipo,tamanho,conteudo,criado_em,por) VALUES(?,?,?,?,?,?,?,?,?)',
+                    (fid, id, ordem, str(body.get('legenda') or '')[:300], tipo, len(raw), raw, now_iso(), user['nome']))
+        con.execute('UPDATE pareceres SET updated_at=? WHERE id=?', (now_iso(), id))
+    return {'fotos': parecer_fotos_meta(con, id)}
+
+
+@route('PUT', '/api/parecer-fotos/(?P<fid>[\\w-]+)')
+def r_parecer_foto_put(h, con, user, body, q, fid):
+    parecer_edita(user)
+    with tx(con):
+        f = con.execute('SELECT parecer_id FROM parecer_fotos WHERE id=?', (fid,)).fetchone()
+        if not f:
+            raise ApiError(404, 'Foto não encontrada.')
+        if parecer_load(con, f['parecer_id'])['status'] != 'rascunho':
+            raise ApiError(409, 'Este parecer já foi emitido.')
+        con.execute('UPDATE parecer_fotos SET legenda=? WHERE id=?', (str(body.get('legenda') or '')[:300], fid))
+    return {'fotos': parecer_fotos_meta(con, f['parecer_id'])}
+
+
+@route('DELETE', '/api/parecer-fotos/(?P<fid>[\\w-]+)')
+def r_parecer_foto_del(h, con, user, body, q, fid):
+    parecer_edita(user)
+    with tx(con):
+        f = con.execute('SELECT parecer_id FROM parecer_fotos WHERE id=?', (fid,)).fetchone()
+        if not f:
+            raise ApiError(404, 'Foto não encontrada.')
+        if parecer_load(con, f['parecer_id'])['status'] != 'rascunho':
+            raise ApiError(409, 'Este parecer já foi emitido.')
+        con.execute('DELETE FROM parecer_fotos WHERE id=?', (fid,))
+    return {'fotos': parecer_fotos_meta(con, f['parecer_id'])}
+
+
+@route('GET', '/api/parecer-fotos/(?P<fid>[\\w-]+)', public=True)
+def r_parecer_foto_get(h, con, user, body, q, fid):
+    f = con.execute('SELECT parecer_id,tipo,conteudo FROM parecer_fotos WHERE id=?', (fid,)).fetchone()
+    if not f:
+        raise ApiError(404, 'Foto não encontrada.')
+    if not token_ok(q, f['parecer_id']):
+        u = h.auth(con)
+        if not u:
+            raise ApiError(401, 'Faça login para continuar.')
+        parecer_ve(u)
+    h.send_bytes(bytes(f['conteudo']), f['tipo'], {'Cache-Control': 'private, max-age=86400'})
+    return None
+
+
+@route('GET', '/api/pareceres/(?P<id>[\\w-]+)/folha', public=True)
+def r_parecer_folha(h, con, user, body, q, id):
+    """Dados da folha de impressão: aceita a sessão do usuário ou o token curto do gerador de PDF."""
+    if not token_ok(q, id):
+        u = h.auth(con)
+        if not u:
+            raise ApiError(401, 'Faça login para continuar.')
+        parecer_ve(u)
+    return {'parecer': parecer_out(con, parecer_load(con, id))}
+
+
+@route('GET', '/api/pareceres/(?P<id>[\\w-]+)/pdf')
+def r_parecer_pdf(h, con, user, body, q, id):
+    parecer_ve(user)
+    r = parecer_load(con, id)
+    pdf = bytes(r['pdf']) if r['pdf'] else None
+    if not pdf:
+        pdf = gera_pdf(id)
+        if r['status'] == 'emitido':   # arquiva o documento emitido
+            con.execute('UPDATE pareceres SET pdf=?, pdf_em=? WHERE id=?', (pdf, now_iso(), id))
+    audit(con, h, user, 'Relatório Qualidade', f"Baixou o PDF do parecer {r['numero']}", '', ref=r['numero'])
+    h.send_bytes(pdf, 'application/pdf', {'Content-Disposition': f"attachment; filename*=UTF-8''{quote(nome_pdf(r))}",
+                                           'Cache-Control': 'no-store'})
+    return None
+
+
 @route('PUT', '/api/config')
 def r_cfg(h, con, user, body, q):
     if user['perfil'] != 'admin':
@@ -1408,12 +1726,13 @@ def lan_ips():
 
 
 def main():
-    global DB_PATH
+    global DB_PATH, SERVER_URL
     ap = argparse.ArgumentParser(description='Melting · Gestão de Não Conformidades')
     ap.add_argument('--port', type=int, default=8080)
     ap.add_argument('--host', default='0.0.0.0')
     ap.add_argument('--data', default=str(BASE / 'data'), help='pasta do banco de dados')
     a = ap.parse_args()
+    SERVER_URL = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '', '::') else a.host}:{a.port}"   # usado pelo gerador de PDF
     DB_PATH = Path(a.data).resolve() / 'melting-nc.db'
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     oculto = sys.stdout is None or sys.stderr is None  # rodando com pythonw (sem janela)

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parecer de Qualidade · Melting</title>
+<link rel="stylesheet" href="parecer.css">
+</head>
+<body>
+<!-- Folha do Parecer de Qualidade (modelo Melting). Usada para imprimir e para gerar o PDF arquivado. -->
+<div class="tela-barra" id="barra">
+  <span id="barra-num">Parecer de Qualidade</span>
+  <button type="button" id="b-imprimir">Imprimir</button>
+  <a id="b-pdf" href="#">Baixar PDF</a>
+  <button type="button" id="b-fechar">Fechar</button>
+</div>
+<div class="estado" id="estado">Carregando o parecer…</div>
+<div class="folha" id="folha" hidden></div>
+<script src="config.js"></script>
+<script src="parecer-folha.js"></script>
+</body>
+</html>

@@ -67,6 +67,7 @@ Rascunho (opcional, só quem abriu vê) → Em análise → Aguardando autoriza�
 ### Outras telas
 
 - **Históricos** (menu lateral): NCs encerradas (a partir do dia seguinte ao encerramento) e canceladas, com filtros e exportação para Excel.
+- **Relatórios Qualidade** (menu lateral; Administrador, Gestor e Qualidade): pareceres de qualidade no modelo Melting, numerados automaticamente (MEL-QLD-001/26…). A Qualidade e o Administrador preenchem; o Gestor só consulta. **Salvar rascunho** permite terminar depois; **Emitir parecer** confere os campos obrigatórios, bloqueia a edição e arquiva o PDF no sistema (**Reabrir para correção** pede o motivo e fica no histórico). Cada parecer pode ser impresso ou baixado em PDF, com fotos da evidência ("Figura 1, 2…") e ligação opcional a uma NC. O PDF é gerado pelo Microsoft Edge (ou Chrome) instalado no computador do servidor.
 - **Notificações**: o sino no canto superior direito mostra as mensagens lidas e não lidas; quando uma NC chega para você, aparece um aviso na tela.
 - **Usuários online**: ao lado do sino aparece só a quantidade ("● 5 online"); passe o mouse (ou toque, no celular) para ver o nome de quem está conectado.
 - **Painel**: no topo, a faixa **"Precisa de você"** lista as suas NCs vencidas ou que vencem em até 2 dias (Administrador, Gestor e Qualidade veem também todas as vencidas); o indicador **Prazo vencido** vem primeiro, em vermelho.

@@ -80,6 +80,7 @@ const I = {
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
   edit: '<path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  clip: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>',
 };
 const icon = (n, c = '') => `<svg class="ic ${c}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${I[n] || ''}</svg>`;
 
@@ -383,14 +384,15 @@ function renderNav() {
     <a href="#/ncs" data-m="ncs">${icon('list')}Não conformidades ${over ? `<span class="badge" title="Vencidas">${over}</span>` : open ? `<span class="badge info">${open}</span>` : ''}</a>
     <a href="#/minhas" data-m="minhas">${icon('user')}Minhas pendências ${mine ? `<span class="badge info">${mine}</span>` : ''}</a>
     <a href="#/kanban" data-m="kanban">${icon('kanban')}Kanban de gestão</a>
-    <a href="#/historicos" data-m="historicos">${icon('clock')}Históricos ${(() => { const h = S.ncs.filter(ehHistorico).length; return h ? `<span class="badge info">${h}</span>` : ''; })()}</a>    ${veTudo() ? `<div class="nav-label">Administração${isAdmin() ? '' : ' <small>(consulta)</small>'}</div>
+    <a href="#/historicos" data-m="historicos">${icon('clock')}Históricos ${(() => { const h = S.ncs.filter(ehHistorico).length; return h ? `<span class="badge info">${h}</span>` : ''; })()}</a>
+    ${veTodasNCs() ? `<a href="#/relatorios" data-m="relatorios">${icon('clip')}Relatórios Qualidade</a>` : ''}    ${veTudo() ? `<div class="nav-label">Administração${isAdmin() ? '' : ' <small>(consulta)</small>'}</div>
     <a href="#/usuarios" data-m="usuarios">${icon('users')}Usuários</a>
     <a href="#/config" data-m="config">${icon('cog')}Configurações</a>` : ''}`;
   markNav();
 }
 function markNav() {
   const h = location.hash || '';
-  const key = h.startsWith('#/nova') ? 'nova' : h.startsWith('#/nc/') ? 'ncs' : h.replace('#/', '');
+  const key = h.startsWith('#/nova') ? 'nova' : h.startsWith('#/nc/') ? 'ncs' : h.startsWith('#/relatorio') ? 'relatorios' : h.replace('#/', '');
   $$('#nav a').forEach(a => a.classList.toggle('active', a.dataset.m === key));
 }
 function renderUser() {
@@ -437,6 +439,8 @@ function route() {
   else if ((m = h.match(/^#\/nc\/(.+)$/))) renderEditor(decodeURIComponent(m[1]));
   else if (h === '#/usuarios' && veTudo()) renderUsers();
   else if (h === '#/config' && veTudo()) renderConfig();
+  else if (h === '#/relatorios' && veTodasNCs()) renderRelatorios();   // Relatórios Qualidade (pareceres.js)
+  else if ((m = h.match(/^#\/relatorio\/(.+)$/)) && veTodasNCs()) renderParecer(decodeURIComponent(m[1]));
   else location.hash = '#/painel';
 }
 function gotoList(k, v) {

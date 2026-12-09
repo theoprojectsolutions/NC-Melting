@@ -111,3 +111,34 @@ alter table nc.notificacoes enable row level security;
 alter table nc.online       enable row level security;
 revoke all on schema nc from anon, authenticated;
 revoke all on all tables in schema nc from anon, authenticated;
+
+-- Relatórios da Qualidade (Parecer de Qualidade) — pacote de 09/12/2026
+create table if not exists nc.pareceres (
+  id          text primary key,
+  numero      text not null unique,
+  ano         integer not null,
+  seq         integer not null,
+  status      text not null,
+  version     integer not null default 1,
+  criado_em   text not null,
+  criado_por  text default '',
+  updated_at  text not null,
+  data        jsonb not null,
+  pdf         bytea,
+  pdf_em      text
+);
+create table if not exists nc.parecer_fotos (
+  id          text primary key,
+  parecer_id  text not null references nc.pareceres(id) on delete cascade,
+  ordem       integer not null default 0,
+  legenda     text default '',
+  tipo        text not null,
+  tamanho     integer not null,
+  conteudo    bytea not null,
+  criado_em   text not null,
+  por         text
+);
+create index if not exists parecer_fotos_ord on nc.parecer_fotos (parecer_id, ordem);
+alter table nc.pareceres     enable row level security;
+alter table nc.parecer_fotos enable row level security;
+revoke all on nc.pareceres, nc.parecer_fotos from anon, authenticated;

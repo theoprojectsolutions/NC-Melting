@@ -14,7 +14,7 @@ import postgres from 'npm:postgres@3.4.5';
 import { Buffer } from 'node:buffer';
 import { enviarSenha } from './email.ts';
 
-const VERSAO = '2.2-supabase';
+const VERSAO = '2.3-supabase';
 const SESSION_DAYS = 14;
 const MAX_BODY = 25 * 1024 * 1024;
 const MAX_FILE = 8 * 1024 * 1024;
@@ -890,6 +890,220 @@ route('DELETE', `/api/anexos/${ID}`, async ({ user, params: { id }, ip }) => {
     await audit(t, ip, user, 'NC', `Removeu anexo de ${row.numero}`, a.nome, row.numero);
   });
   return { ok: true };
+});
+
+// ---------------------------------------------------------------- Relatórios da Qualidade (Parecer de Qualidade)
+// Documento técnico que a Qualidade emite para o cliente (reclamação, NC, divergência, anormalidade).
+// Rascunho -> Emitido. Na versão de rede o servidor gera o PDF com o Edge/Chrome; na nuvem não há navegador no
+// servidor, então o PDF é feito pelo próprio navegador do usuário (Imprimir -> "Salvar como PDF").
+const PARECER_VE = ['admin', 'gestor', 'qualidade'];
+const PARECER_EDITA = ['admin', 'qualidade'];
+const PARECER_TEXTOS = ['dataEmissao', 'nfPedido', 'cliente', 'codCliente', 'contato', 'produto', 'quantidade', 'lote', 'emitente',
+  'recebidoEm', 'tipo', 'descricao', 'analise', 'procedencia', 'conclusao', 'disposicao', 'recomendacoes',
+  'responsavel', 'aprovacao', 'ncNumero'];
+const PARECER_OBRIG: [string, string][] = [['cliente', 'Cliente'], ['produto', 'Produto'], ['tipo', 'Tipo de ocorrência'],
+  ['descricao', '01 Descrição da reclamação'], ['analise', '02 Análise técnica'], ['procedencia', 'Procedência'],
+  ['conclusao', '03 Conclusão'], ['disposicao', 'Disposição'], ['recomendacoes', '04 Disposição e recomendações'],
+  ['responsavel', 'Responsável pela análise']];
+const PDF_NUVEM = 'Na versão online o PDF é feito pelo navegador: use Imprimir e escolha “Salvar como PDF”.';
+
+function parecerVe(user: Any) {
+  if (!PARECER_VE.includes(user.perfil)) throw new ApiError(403, 'Somente Qualidade, Gestor e Administrador acessam os Relatórios da Qualidade.');
+}
+function parecerEdita(user: Any) {
+  if (!PARECER_EDITA.includes(user.perfil)) throw new ApiError(403, 'Somente a Qualidade e o Administrador preenchem os Relatórios da Qualidade.');
+}
+/** str() do Python para os campos de texto (números e booleanos como o Python escreveria). */
+const pyStr = (v: Any) => (typeof v === 'boolean' ? (v ? 'True' : 'False') : str(v));
+function parecerLimpa(body: Any) {
+  const d: Record<string, Any> = {};
+  for (const k of PARECER_TEXTOS) d[k] = sliceCp(pyStr(body[k] || '').trim(), 0, 20000);
+  return d;
+}
+async function parecerLoad(db: Db, pid: string) {
+  const [r] = await db`select id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data,pdf_em from nc.pareceres where id=${pid}`;
+  if (!r) throw new ApiError(404, 'Relatório não encontrado.');
+  return r;
+}
+async function parecerFotosMeta(db: Db, pid: string) {
+  const rows = await db`select id,legenda,ordem,tamanho from nc.parecer_fotos where parecer_id=${pid} order by ordem, criado_em`;
+  return rows.map((f: Any) => ({ id: f.id, legenda: f.legenda || '', ordem: f.ordem, tamanho: f.tamanho }));
+}
+async function parecerOut(db: Db, r: Any, completo = true) {
+  const d = r.data || {};
+  const out: Record<string, Any> = {};
+  for (const k of PARECER_TEXTOS) out[k] = d[k] ?? '';
+  Object.assign(out, { id: r.id, numero: r.numero, status: r.status, version: r.version, criadoEm: r.criado_em,
+    criadoPor: r.criado_por || '', updatedAt: r.updated_at, pdfEm: r.pdf_em || '',
+    emitidoEm: d.emitidoEm ?? '', emitidoPor: d.emitidoPor ?? '' });
+  if (completo) {
+    out.fotos = await parecerFotosMeta(db, r.id);
+    out.historico = d.historico ?? [];
+  } else {
+    const [c] = await db`select count(*)::int n from nc.parecer_fotos where parecer_id=${r.id}`;
+    out.nFotos = c.n;
+  }
+  return out;
+}
+function parecerHist(d: Any, user: Any, acao: string) {
+  (d.historico = Array.isArray(d.historico) ? d.historico : []).push({ data: nowIso(), usuario: user.nome, acao });
+}
+
+route('GET', '/api/pareceres', async ({ user }) => {
+  parecerVe(user);
+  const rows = await sql`select id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data,pdf_em from nc.pareceres order by ano desc, seq desc`;
+  const pareceres = [];
+  for (const r of rows) pareceres.push(await parecerOut(sql, r, false));
+  return { pareceres, podeEditar: PARECER_EDITA.includes(user.perfil), pdfServidor: false };
+});
+
+route('GET', `/api/pareceres/${ID}`, async ({ user, params: { id } }) => {
+  parecerVe(user);
+  return { parecer: await parecerOut(sql, await parecerLoad(sql, id)) };
+});
+
+route('POST', '/api/pareceres', async ({ user, body, ip }) => {
+  parecerEdita(user);
+  const d = parecerLimpa(body);
+  d.dataEmissao = d.dataEmissao || today();
+  d.emitente = d.emitente || user.nome;
+  const ano = /^\d{4}-/.test(d.dataEmissao) ? parseInt(d.dataEmissao.slice(0, 4), 10) : parseInt(today().slice(0, 4), 10);
+  const pid = tokenHex(8);
+  await tx(async t => {
+    const [m] = await t`select coalesce(max(seq),0)::int s from nc.pareceres where ano=${ano}`;
+    const seq = m.s + 1;
+    const numero = `MEL-QLD-${String(seq).padStart(3, '0')}/${String(ano % 100).padStart(2, '0')}`;
+    parecerHist(d, user, 'Relatório criado');
+    await t`insert into nc.pareceres(id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data)
+      values(${pid},${numero},${ano},${seq},'rascunho',1,${nowIso()},${user.nome},${nowIso()},${t.json(d)})`;
+    await audit(t, ip, user, 'Relatório Qualidade', `Criou o parecer ${numero}`, d.cliente || '', numero);
+  });
+  return { parecer: await parecerOut(sql, await parecerLoad(sql, pid)) };
+});
+
+route('PUT', `/api/pareceres/${ID}`, async ({ user, body, params: { id }, ip }) => {
+  parecerEdita(user);
+  await tx(async t => {
+    const r = await parecerLoad(t, id);
+    if (r.status !== 'rascunho') throw new ApiError(409, 'Este parecer já foi emitido. Reabra-o para corrigir.');
+    if (body.version && Number(body.version) !== r.version) {
+      throw new ApiError(409, 'Outra pessoa alterou este parecer enquanto você editava. Recarregue para ver a versão atual.');
+    }
+    const old = r.data || {};
+    const d = parecerLimpa(body);
+    d.historico = old.historico ?? [];
+    const mud = PARECER_TEXTOS.filter(k => (old[k] || '') !== d[k]);
+    if (mud.length) parecerHist(d, user, 'Relatório alterado');
+    await t`update nc.pareceres set data=${t.json(d)}, version=version+1, updated_at=${nowIso()} where id=${id}`;
+    if (mud.length) await audit(t, ip, user, 'Relatório Qualidade', `Alterou o parecer ${r.numero}`, sliceCp(mud.join(', '), 0, 300), r.numero);
+  });
+  return { parecer: await parecerOut(sql, await parecerLoad(sql, id)) };
+});
+
+route('POST', `/api/pareceres/${ID}/emitir`, async ({ user, params: { id }, ip }) => {
+  parecerEdita(user);
+  await tx(async t => {
+    const r = await parecerLoad(t, id);
+    if (r.status !== 'rascunho') throw new ApiError(409, 'Este parecer já foi emitido.');
+    const d = r.data || {};
+    const falta = PARECER_OBRIG.filter(([k]) => !str(d[k] || '').trim());
+    if (falta.length) {
+      throw new ApiError(422, 'Preencha antes de emitir: ' + falta.map(([, l]) => l).join(', ') + '.', { campos: falta.map(([k]) => k) });
+    }
+    d.emitidoEm = nowIso(); d.emitidoPor = user.nome;
+    parecerHist(d, user, 'Parecer emitido');
+    await t`update nc.pareceres set status='emitido', data=${t.json(d)}, version=version+1, updated_at=${nowIso()}, pdf=null, pdf_em=null where id=${id}`;
+    await audit(t, ip, user, 'Relatório Qualidade', `Emitiu o parecer ${r.numero}`, d.cliente || '', r.numero);
+  });
+  // o documento emitido fica travado no banco; o PDF é feito pelo navegador de quem imprime
+  return { parecer: await parecerOut(sql, await parecerLoad(sql, id)), aviso: '' };
+});
+
+route('POST', `/api/pareceres/${ID}/reabrir`, async ({ user, body, params: { id }, ip }) => {
+  parecerEdita(user);
+  const motivo = sliceCp(pyStr(body.motivo || '').trim(), 0, 500);
+  await tx(async t => {
+    const r = await parecerLoad(t, id);
+    if (r.status !== 'emitido') throw new ApiError(409, 'Este parecer não está emitido.');
+    const d = r.data || {};
+    parecerHist(d, user, 'Parecer reaberto para correção' + (motivo ? `: ${motivo}` : ''));
+    d.emitidoEm = d.emitidoPor = '';
+    await t`update nc.pareceres set status='rascunho', data=${t.json(d)}, version=version+1, updated_at=${nowIso()}, pdf=null, pdf_em=null where id=${id}`;
+    await audit(t, ip, user, 'Relatório Qualidade', `Reabriu o parecer ${r.numero}`, motivo, r.numero);
+  });
+  return { parecer: await parecerOut(sql, await parecerLoad(sql, id)) };
+});
+
+route('DELETE', `/api/pareceres/${ID}`, async ({ user, params: { id }, ip }) => {
+  if (user.perfil !== 'admin') throw new ApiError(403, 'Somente o administrador exclui relatórios.');
+  await tx(async t => {
+    const r = await parecerLoad(t, id);
+    await t`delete from nc.pareceres where id=${id}`;
+    await audit(t, ip, user, 'Relatório Qualidade', `Excluiu o parecer ${r.numero}`, (r.data || {}).cliente || '', r.numero);
+  });
+  return { ok: true };
+});
+
+route('POST', `/api/pareceres/${ID}/fotos`, async ({ user, body, params: { id } }) => {
+  parecerEdita(user);
+  const [tipo, raw] = decodeDataUrl(body.data);
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(tipo)) throw new ApiError(415, 'Use uma imagem (JPG, PNG ou WEBP).');
+  if (raw.length > MAX_FILE) throw new ApiError(413, `Imagem maior que ${MAX_FILE / 1024 / 1024} MB.`);
+  await tx(async t => {
+    const r = await parecerLoad(t, id);
+    if (r.status !== 'rascunho') throw new ApiError(409, 'Este parecer já foi emitido. Reabra-o para trocar as fotos.');
+    const [m] = await t`select coalesce(max(ordem),0)::int o from nc.parecer_fotos where parecer_id=${id}`;
+    await t`insert into nc.parecer_fotos(id,parecer_id,ordem,legenda,tipo,tamanho,conteudo,criado_em,por)
+      values(${tokenHex(8)},${id},${m.o + 1},${sliceCp(pyStr(body.legenda || ''), 0, 300)},${tipo},${raw.length},${Buffer.from(raw)},${nowIso()},${user.nome})`;
+    await t`update nc.pareceres set updated_at=${nowIso()} where id=${id}`;
+  });
+  return { fotos: await parecerFotosMeta(sql, id) };
+});
+
+async function fotoDoRascunho(t: Db, fid: string) {
+  const [f] = await t`select parecer_id from nc.parecer_fotos where id=${fid}`;
+  if (!f) throw new ApiError(404, 'Foto não encontrada.');
+  if ((await parecerLoad(t, f.parecer_id)).status !== 'rascunho') throw new ApiError(409, 'Este parecer já foi emitido.');
+  return f.parecer_id as string;
+}
+
+route('PUT', '/api/parecer-fotos/(?<fid>[\\p{L}\\p{N}_-]+)', async ({ user, body, params: { fid } }) => {
+  parecerEdita(user);
+  const pid = await tx(async t => {
+    const p = await fotoDoRascunho(t, fid);
+    await t`update nc.parecer_fotos set legenda=${sliceCp(pyStr(body.legenda || ''), 0, 300)} where id=${fid}`;
+    return p;
+  });
+  return { fotos: await parecerFotosMeta(sql, pid) };
+});
+
+route('DELETE', '/api/parecer-fotos/(?<fid>[\\p{L}\\p{N}_-]+)', async ({ user, params: { fid } }) => {
+  parecerEdita(user);
+  const pid = await tx(async t => {
+    const p = await fotoDoRascunho(t, fid);
+    await t`delete from nc.parecer_fotos where id=${fid}`;
+    return p;
+  });
+  return { fotos: await parecerFotosMeta(sql, pid) };
+});
+
+// Foto e folha: na nuvem o navegador manda a sessão no cabeçalho ou em ?t= (como os anexos das NCs)
+route('GET', '/api/parecer-fotos/(?<fid>[\\p{L}\\p{N}_-]+)', async ({ user, params: { fid } }) => {
+  const [f] = await sql`select parecer_id,tipo,conteudo from nc.parecer_fotos where id=${fid}`;
+  if (!f) throw new ApiError(404, 'Foto não encontrada.');
+  parecerVe(user);
+  return new Raw(new Uint8Array(f.conteudo), f.tipo, { 'Cache-Control': 'private, max-age=86400' });
+});
+
+route('GET', `/api/pareceres/${ID}/folha`, async ({ user, params: { id } }) => {
+  parecerVe(user);
+  return { parecer: await parecerOut(sql, await parecerLoad(sql, id)) };
+});
+
+route('GET', `/api/pareceres/${ID}/pdf`, async ({ user, params: { id } }) => {
+  parecerVe(user);
+  await parecerLoad(sql, id);
+  throw new ApiError(503, PDF_NUVEM);
 });
 
 route('PUT', '/api/config', async ({ user, body, ip }) => {

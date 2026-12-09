@@ -1,9 +1,21 @@
 # Melting · Gestão de Não Conformidades — Guia do desenvolvedor
 
 Sistema web multiusuário para registro e tratamento de Não Conformidades (NCs), usado na rede interna (LAN).
-Versão do servidor: **2.0** · Data deste pacote: **04/12/2026**.
+Versão do servidor: **2.0** · Data deste pacote: **09/12/2026**.
 
 ---
+
+## Novidades de 09/12/2026: Relatórios Qualidade (Parecer de Qualidade)
+
+Exige **reiniciar o servidor** (mudou `server.py`). As tabelas novas são criadas sozinhas no start.
+
+- **Banco**: `pareceres` (`numero` único `MEL-QLD-{seq:03d}/{aa}`, `ano`, `seq`, `status` `rascunho|emitido`, `version`, dados em JSON na coluna `data`, `pdf` BLOB + `pdf_em`) e `parecer_fotos` (BLOB, `ordem`, `legenda`; `ON DELETE CASCADE`).
+- **Permissões** (`server.py`): `PARECER_VE` = admin, gestor, qualidade; `PARECER_EDITA` = admin, qualidade; excluir só admin. Campos de texto em `PARECER_TEXTOS`; obrigatórios para emitir em `PARECER_OBRIG`.
+- **Fluxo**: rascunho → `POST /emitir` (valida, bloqueia, gera e **arquiva o PDF**) → `POST /reabrir {motivo}` limpa o PDF e volta a rascunho. Tudo vai para a auditoria com tipo `Relatório Qualidade`.
+- **PDF**: `gera_pdf(pid)` roda o Edge/Chrome em modo headless (`--print-to-pdf`, localizado por `acha_navegador()`) sobre `SERVER_URL/parecer.html?id=…&t=TOKEN&pdf=1`. `PRINT_TOKENS` são tokens curtos (180 s) aceitos só por `/folha` e pelas fotos. Sem navegador instalado, a API responde 503 com mensagem; imprimir pelo navegador continua funcionando.
+- **Folha** (`public/parecer.html`, `parecer.css`, `parecer-folha.js`, imagens em `public/assets/parecer/`): página A4 independente que segue o modelo Word "Parecer de Qualidade - Modelo Melting": cabeçalho compacto na 1ª página, logo + padrão e rodapé com o globo repetidos nas demais (truque `thead`/`tfoot` + `position: fixed` no `@media print`), marca d'água "RASCUNHO" em rascunhos. `?print=1` abre a impressão; a página marca `body[data-pronto="1"]` quando as imagens carregam.
+- **Telas** (`public/pareceres.js`, carregado depois de `app.js`): rotas `#/relatorios` (lista com busca e filtros de situação/ano) e `#/relatorio/{id|novo}` (formulário, fotos com `compressImg`, barra de ações). Usa os próprios atributos `data-pf`, `data-pff`, `data-pfoto`, `data-pact` e o `S.dirty` do app para avisar alterações não salvas. Estilos `.pf-*` no fim de `styles.css`.
+- **API**: `GET/POST /api/pareceres`, `GET/PUT/DELETE /api/pareceres/{id}`, `POST /api/pareceres/{id}/emitir`, `POST /api/pareceres/{id}/reabrir`, `POST /api/pareceres/{id}/fotos`, `GET/PUT/DELETE /api/parecer-fotos/{fid}`, `GET /api/pareceres/{id}/folha`, `GET /api/pareceres/{id}/pdf`.
 
 ## Novidades de 04/12/2026 (só front-end: `public/app.js` e `public/styles.css`)
 
@@ -88,7 +100,7 @@ Arquivos gerados em `data/` em tempo de execução: `melting-nc.db`, `backups/` 
 
 ### `public/app.js`
 - Estado global `S` (usuário, config, NCs, rascunho em edição, filtros, notificações, online).
-- Rotas por hash: `#/painel`, `#/ncs`, `#/minhas`, `#/kanban`, `#/historicos`, `#/nova`, `#/nc/{id}`, `#/usuarios`, `#/config`.
+- Rotas por hash: `#/painel`, `#/ncs`, `#/minhas`, `#/kanban`, `#/historicos`, `#/nova`, `#/nc/{id}`, `#/usuarios`, `#/config`, `#/relatorios`, `#/relatorio/{id}` (estas duas em `pareceres.js`).
 - Polling a cada 15 s (`/api/ncs?since=rev`), que também traz `online` e `notif`.
 - Principais funções: `renderDashboard`, `renderList`, `renderKanban`/`drawBoard` (`kSortGet`/`kSortToggle`), `renderHistoricos`/`drawHistoricos`, `drawEditor`, `renderConfig`, `renderUsers`/`renderLogs`/`exportLogsCSV`, `renderOnline`, `renderNotif`/`notifPopup`, `printNC`.
 - Delegação global de eventos: `data-act` (cliques), `data-f` (formulário), `data-kf` (filtros do Kanban), `data-hf` (filtros dos Históricos), `data-logf` (filtros dos logs).
@@ -118,6 +130,10 @@ Arquivos gerados em `data/` em tempo de execução: `melting-nc.db`, `backups/` 
 | GET | `/api/auditoria` | Logs (admin/gestor): filtros `user`, `tipo`, `de`, `ate`, `q`, `limit` (≤ 5000) |
 | POST | `/api/me/senha` | Troca da própria senha |
 | GET | `/api/backup` · POST `/api/import` | Backup completo em JSON / importação (só admin) |
+| GET/POST/PUT/DELETE | `/api/pareceres[/{id}]` | Relatórios Qualidade (ver: admin/gestor/qualidade; editar: admin/qualidade; excluir: admin) |
+| POST | `/api/pareceres/{id}/emitir` · `/reabrir` | Emite (valida + arquiva PDF; 422 com `campos` se faltar algo) / reabre com motivo |
+| GET | `/api/pareceres/{id}/pdf` | PDF arquivado (emitido) ou gerado na hora (rascunho) |
+| POST · GET/PUT/DELETE | `/api/pareceres/{id}/fotos` · `/api/parecer-fotos/{fid}` | Fotos da evidência do parecer |
 
 ## 5. Regras de negócio implementadas
 
@@ -142,8 +158,6 @@ Arquivos gerados em `data/` em tempo de execução: `melting-nc.db`, `backups/` 
 - Vídeos de treinamento (arquivos grandes, não são código).
 - Documentação de uso: o POP **POP-QUA-001** está em `docs/`.
 
----
-
 ## Versão online (nc-melting.com.br)
 
 O sistema também roda na internet, além da rede interna:
@@ -158,3 +172,9 @@ O sistema também roda na internet, além da rede interna:
 - No `app.js`, não remova o bloco `API_BASE / REMOTE / token` nem o 4º parâmetro (`email`) de `showTempPassword`:
   é o que faz o login funcionar na nuvem e mostra se a senha provisória foi enviada por e-mail.
 - Detalhes em `supabase/GUIA-PUBLICACAO.md`.
+
+### Relatórios Qualidade na versão online (09/12/2026)
+- Tabelas `nc.pareceres` e `nc.parecer_fotos` (fim de `supabase/schema.sql`); rotas iguais às do `server.py` na Edge Function `api` (versão 2.3-supabase).
+- **PDF**: na nuvem não há Edge/Chrome no servidor. `GET /api/pareceres/{id}/pdf` responde 503 e `pdfServidor` vem `false`; o botão **Baixar PDF** abre a folha (`parecer.html?print=1`) e o usuário escolhe "Salvar como PDF". Ao emitir, o parecer fica travado no banco (sem PDF arquivado).
+- Folha e fotos usam a sessão do sistema em `?t=` (mesmo token do `localStorage`), como os anexos das NCs. Ajustes em `public/parecer.html` (carrega `config.js`), `public/parecer-folha.js` e `public/pareceres.js`.
+
