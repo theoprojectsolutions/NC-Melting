@@ -980,3 +980,49 @@ body.on-nova #top-new{display:none}
 .online-row{gap:10px; padding:8px 8px}
 .online-row b{font-size:13.5px; font-weight:600}
 .online-pop{width:230px}
+
+/* ===== Relatórios Qualidade (Parecer de Qualidade) ===== */
+.pf-vazio{max-width:620px; margin:40px auto; padding:36px 32px; text-align:center; display:grid; justify-items:center; gap:12px}
+.pf-vazio>.ic{width:44px; height:44px; color:var(--glow2)}
+.pf-vazio h2{font-size:20px; margin:0}
+.pf-vazio p{color:var(--muted); max-width:52ch; margin:0 0 6px}
+.pf-tbl .pf-acts{text-align:right; width:1%}
+.pf-tbl .pf-acts .icon-btn{width:36px; height:36px}
+/* Faixa do número, data e NF: as três cores do modelo impresso */
+.pf-faixa{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border-radius:14px; overflow:hidden; margin-bottom:18px; border:1px solid var(--line2)}
+.pf-faixa>*{display:flex; flex-direction:column; gap:4px; padding:12px 16px; color:#fff; margin:0}
+.pf-faixa>:nth-child(1){background:#0b1f3a}
+.pf-faixa>:nth-child(2){background:#1460aa}
+.pf-faixa>:nth-child(3){background:#2b9ad8}
+.pf-faixa small{font-size:11px; font-weight:600; color:rgba(255,255,255,.78)}
+.pf-faixa b{font-size:18px; font-weight:800; letter-spacing:.01em}
+.pf-faixa input{background:rgba(255,255,255,.12); border:1px solid rgba(255,255,255,.28); color:#fff; font-weight:700; font-size:15px; height:36px; padding:0 10px; border-radius:8px; color-scheme:dark}
+.pf-faixa input::placeholder{color:rgba(255,255,255,.6)}
+.pf-faixa input:focus{outline:2px solid #fff; outline-offset:1px}
+.pf-form{border:0; margin:0; padding:0; min-width:0}
+.pf-form:disabled .pf-faixa input{background:transparent; border-color:transparent; padding:0}
+.pf-sec{margin-bottom:16px}
+.pf-sec .sec-n .ic{width:17px; height:17px}
+.pf-fotos-box{margin-top:16px}
+.pf-lbl{display:block; font-size:12px; font-weight:600; color:var(--muted); margin-bottom:8px}
+.pf-fotos{display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:12px}
+.pf-foto{margin:0; border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--surface2); position:relative}
+.pf-foto .thumb{aspect-ratio:4/3; background:#000 center/contain no-repeat}
+.pf-foto figcaption{display:grid; gap:6px; padding:9px 10px; font-size:12px}
+.pf-foto figcaption b{color:var(--glow2)}
+.pf-foto figcaption input{height:34px; font-size:12.5px}
+.pf-foto figcaption span{color:var(--muted)}
+.pf-foto .icon-btn{position:absolute; top:6px; right:6px; width:32px; height:32px; background:rgba(6,10,18,.78); border-color:transparent}
+.pf-drop{min-height:190px}
+.pf-hist{list-style:none; margin:0; padding:0; display:grid}
+.pf-hist li{display:flex; gap:12px; justify-content:space-between; padding:9px 2px; border-top:1px solid var(--line); font-size:13px}
+.pf-hist li:first-child{border-top:0}
+.pf-hist li span{color:var(--muted); font-size:12px; white-space:nowrap}
+html[data-theme="light"] .pf-foto .icon-btn{background:rgba(255,255,255,.9)}
+@media (max-width:720px){
+  .pf-faixa{grid-template-columns:1fr}
+  .pf-hist li{flex-direction:column; gap:2px}
+}
+.pf-tbl .pf-acts .icon-btn{display:inline-grid; vertical-align:middle; margin-left:6px}
+.pf-tbl .pf-acts{white-space:nowrap}
+.pf-tbl .nowrap{white-space:nowrap}

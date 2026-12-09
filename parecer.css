@@ -1,0 +1,120 @@
+/* Folha do Parecer de Qualidade — segue o modelo Word "Parecer de Qualidade - Modelo Melting" */
+@page { size: A4; margin: 0; }
+:root {
+  --navy: #0b1f3a; --azul: #1460aa; --ciano: #2b9ad8; --faixa: #eaf3fb; --caixa: #f5f9fd;
+  --tinta: #1d2733; --cinza: #6b7684; --linha: #dbe5ef;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font: 10.5pt/1.45 Calibri, Carlito, "Segoe UI", Arial, sans-serif; color: var(--tinta); background: #e9edf2;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+/* ---------- barra de ações (só na tela) ---------- */
+.tela-barra { position: sticky; top: 0; z-index: 50; display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+  background: #0b1f3a; color: #fff; font: 600 14px/1 "Segoe UI", Arial, sans-serif; }
+.tela-barra span { margin-right: auto; }
+.tela-barra button, .tela-barra a { font: inherit; font-size: 13px; color: #fff; background: #1460aa; border: 0; border-radius: 8px;
+  padding: 9px 14px; cursor: pointer; text-decoration: none; }
+.tela-barra #b-fechar { background: transparent; border: 1px solid rgba(255,255,255,.35); }
+.tela-barra :focus-visible { outline: 2px solid #8fd0ff; outline-offset: 2px; }
+.estado { padding: 40px; text-align: center; font: 15px "Segoe UI", Arial, sans-serif; color: #44505e; }
+
+/* ---------- a folha ---------- */
+.folha { position: relative; width: 210mm; min-height: 297mm; margin: 18px auto 40px; background: #fff; overflow: hidden;
+  box-shadow: 0 6px 30px rgba(11,31,58,.18); }
+.fx-topo, .fx-rodape, .fx-marca, .fx-ref { position: absolute; }
+.fx-topo { top: 0; left: 0; width: 210mm; height: 24mm; display: flex; align-items: center; background: #fff; }
+.fx-topo .logo { height: 19mm; margin-left: 1mm; }
+.fx-topo .padrao { height: 15mm; flex: 1; object-fit: cover; object-position: left center; margin-left: 2mm; opacity: .9; }
+.fx-rodape { bottom: 0; left: 0; width: 210mm; z-index: 0; pointer-events: none; }
+.fx-ref { right: 20mm; bottom: 46mm; z-index: 1; font-size: 7.5pt; color: #3a4654; }
+.fx-ref b { color: var(--navy); }
+.fx-marca { top: 120mm; left: 0; width: 210mm; text-align: center; font: 700 64pt/1 Calibri, Arial, sans-serif; letter-spacing: .12em;
+  color: rgba(20,96,170,.08); transform: rotate(-28deg); z-index: 2; pointer-events: none; }
+
+/* Página 1: capa escura cobre o cabeçalho repetido */
+/* Cabeçalho compacto: título à esquerda, dados do relatório à direita, faixa tricolor fina na base */
+.capa { position: absolute; top: 0; left: 0; width: 210mm; height: 44mm; z-index: 3; color: #fff;
+  background: linear-gradient(90deg, rgba(6,14,26,.92) 0%, rgba(6,14,26,.55) 60%, rgba(6,14,26,.75) 100%),
+              #0a1420 url("assets/parecer/capa.png") center 35% / cover no-repeat; }
+.capa .marca { position: absolute; left: 20mm; top: 7mm; display: flex; align-items: center; gap: 3mm; }
+.capa .logo { height: 8.5mm; display: block; }
+.capa .setor { padding-left: 3mm; border-left: 1px solid rgba(255,255,255,.35); font-size: 8pt; font-weight: 600; color: #8fc8f0; }
+.capa h1 { position: absolute; left: 20mm; top: 20mm; margin: 0; font-size: 19pt; line-height: 1; font-weight: 700; letter-spacing: .01em; }
+.capa .sub { position: absolute; left: 20mm; top: 29mm; margin: 0; font-size: 8.5pt; line-height: 1.3; color: #c9d7e6; }
+.capa .dados { position: absolute; right: 20mm; top: 7mm; width: 58mm; margin: 0; padding: 1mm 0 1mm 4mm; border-left: 2px solid var(--ciano); }
+.capa .dados div { display: flex; justify-content: space-between; align-items: baseline; gap: 3mm; padding: 1.7mm 0; }
+.capa .dados div + div { border-top: 1px solid rgba(255,255,255,.12); }
+.capa .dados dt { font-size: 7.5pt; color: #9fb4ca; }
+.capa .dados dd { margin: 0; font-size: 10pt; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.capa .faixa { position: absolute; left: 0; right: 0; bottom: 0; height: 1.6mm; display: grid; grid-template-columns: 1fr 1fr 1fr; }
+.capa .faixa i:nth-child(1) { background: var(--navy); }
+.capa .faixa i:nth-child(2) { background: var(--azul); }
+.capa .faixa i:nth-child(3) { background: var(--ciano); }
+
+/* Estrutura que repete cabeçalho e rodapé em cada página impressa */
+table.paginas { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
+table.paginas > thead td { height: 28mm; padding: 0; }
+table.paginas > tfoot td { height: 50mm; padding: 0; }
+table.paginas > tbody > tr > td { padding: 0 20mm; vertical-align: top; }
+.inicio { height: 24mm; }
+
+/* Identificação */
+.bloco { margin-top: 6mm; }
+.tab-id { width: 100%; border-collapse: collapse; }
+.tab-id th { background: var(--navy); color: #fff; text-align: left; font-size: 8pt; letter-spacing: .3em; padding: 2mm 3mm; }
+.tab-id td { border-bottom: 1px solid var(--linha); padding: 1.6mm 3mm; font-size: 9.5pt; vertical-align: top; }
+.tab-id td.r { width: 27mm; font-size: 6.8pt; font-weight: 700; letter-spacing: .22em; color: var(--navy); padding-top: 2.2mm; }
+.tab-id td.v { color: var(--tinta); }
+
+/* Linhas de opção (tipo, procedência, disposição) */
+.opcoes { display: grid; border: 1px solid var(--linha); margin-top: 6mm; break-inside: avoid; }
+.opcoes .r { background: var(--navy); color: #fff; font-size: 6.8pt; font-weight: 700; letter-spacing: .22em; padding: 2.5mm 3mm; display: flex; align-items: center; }
+.opcoes .o { display: flex; align-items: center; justify-content: center; gap: 2mm; font-size: 8.5pt; font-weight: 700; color: var(--navy); padding: 2.5mm 2mm; text-align: center; }
+.opcoes .o:nth-child(even) { background: var(--caixa); }
+.caixa-ck { width: 3.2mm; height: 3.2mm; border: 1.2px solid var(--azul); border-radius: .5mm; flex: none; display: grid; place-items: center; }
+.o.sel .caixa-ck { background: var(--azul); }
+.o.sel .caixa-ck::after { content: ""; width: 1.6mm; height: .9mm; border: solid #fff; border-width: 0 0 1.3px 1.3px; transform: rotate(-45deg) translate(.15mm, -.15mm); }
+.o:not(.sel) { color: #5c6b7c; font-weight: 600; }
+
+/* Seções numeradas */
+.sec { display: grid; grid-template-columns: 16mm 1fr; margin-top: 8mm; break-after: avoid; break-inside: avoid; }
+.sec .n { background: var(--azul); color: #fff; font-size: 12pt; font-weight: 700; display: grid; place-items: center; padding: 2mm 0; }
+.sec h2 { margin: 0; background: var(--faixa); border-bottom: 1.5px solid var(--azul); font-size: 10pt; letter-spacing: .2em; color: var(--navy); padding: 2.4mm 4mm; }
+.texto { margin-top: 5mm; background: var(--caixa); border-left: 1.2mm solid var(--ciano); padding: 4mm 5mm; min-height: 22mm; white-space: pre-wrap;
+  font-size: 10pt; box-decoration-break: clone; -webkit-box-decoration-break: clone; orphans: 3; widows: 3; }
+.texto.vazio { color: #9aa6b3; font-style: italic; }
+
+/* Figuras */
+.figuras { display: grid; gap: 5mm; margin-top: 6mm; }
+.figuras.duas { grid-template-columns: 1fr 1fr; }
+figure { margin: 0; break-inside: avoid; text-align: center; }
+figure .img { border: 1px solid var(--linha); background: #fbfdff; display: grid; place-items: center; padding: 2mm; }
+figure img { max-width: 100%; max-height: 92mm; object-fit: contain; display: block; }
+.figuras:not(.duas) figure .img { width: 120mm; margin: 0 auto; }
+figcaption { font-size: 8.5pt; margin-top: 2mm; }
+figcaption b { color: var(--azul); }
+figcaption small { display: block; font-size: 7.5pt; font-style: italic; color: var(--cinza); }
+
+/* Assinaturas */
+.assin { display: grid; grid-template-columns: 1fr 1fr; gap: 14mm; margin-top: 24mm; break-inside: avoid; text-align: center; }
+.assin div { border-top: 1.5px solid var(--azul); padding-top: 2mm; }
+.assin b { display: block; font-size: 10pt; color: #111; }
+.assin small { display: block; font-size: 6.8pt; letter-spacing: .25em; font-weight: 700; color: var(--ciano); }
+.assin span { display: block; font-size: 8.5pt; color: #3a4654; }
+.vinculo { margin-top: 4mm; font-size: 8pt; color: var(--cinza); }
+
+/* Tela: a folha aparece como uma página; cabeçalho/rodapé só uma vez */
+@media screen {
+  .folha { min-height: 297mm; }
+}
+@media screen and (max-width: 800px) {
+  .folha { transform-origin: top left; }
+}
+/* Impressão: cabeçalho e rodapé fixos repetem em todas as páginas */
+@media print {
+  body { background: #fff; }
+  .tela-barra, .estado { display: none !important; }
+  .folha { width: auto; min-height: 0; margin: 0; box-shadow: none; overflow: visible; }
+  .fx-topo, .fx-rodape, .fx-ref, .fx-marca { position: fixed; }
+}
