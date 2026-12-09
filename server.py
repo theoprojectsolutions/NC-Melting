@@ -153,6 +153,13 @@ CREATE TABLE IF NOT EXISTS parecer_fotos(
   id TEXT PRIMARY KEY, parecer_id TEXT NOT NULL REFERENCES pareceres(id) ON DELETE CASCADE, ordem INTEGER NOT NULL DEFAULT 0,
   legenda TEXT DEFAULT '', tipo TEXT NOT NULL, tamanho INTEGER NOT NULL, conteudo BLOB NOT NULL, criado_em TEXT NOT NULL, por TEXT);
 CREATE INDEX IF NOT EXISTS ix_pfotos ON parecer_fotos(parecer_id, ordem);
+CREATE TABLE IF NOT EXISTS remessas(
+  id TEXT PRIMARY KEY, numero TEXT NOT NULL UNIQUE, ano INTEGER NOT NULL, seq INTEGER NOT NULL, status TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1, criado_em TEXT NOT NULL, criado_por TEXT DEFAULT '', updated_at TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS remessa_anexos(
+  id TEXT PRIMARY KEY, remessa_id TEXT NOT NULL REFERENCES remessas(id) ON DELETE CASCADE, nome TEXT NOT NULL,
+  tipo TEXT NOT NULL, tamanho INTEGER NOT NULL, conteudo BLOB NOT NULL, criado_em TEXT NOT NULL, por TEXT);
+CREATE INDEX IF NOT EXISTS ix_ranexos ON remessa_anexos(remessa_id);
 """
 
 
@@ -1276,6 +1283,219 @@ def r_parecer_pdf(h, con, user, body, q, id):
     h.send_bytes(pdf, 'application/pdf', {'Content-Disposition': f"attachment; filename*=UTF-8''{quote(nome_pdf(r))}",
                                            'Cache-Control': 'no-store'})
     return None
+
+
+# ---------------------------------------------------------------- Remessas para conserto
+# Itens do cliente enviados para conserto (assistência técnica / fornecedor) e o retorno até a entrega ao cliente.
+# Etapas: aguardando -> enviada -> conserto -> retornada -> concluida (+ cancelada, com motivo).
+REM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida']
+REM_LABEL = {'aguardando': 'Aguardando envio', 'enviada': 'Enviada para conserto', 'conserto': 'Em conserto',
+             'retornada': 'Retornou do conserto', 'concluida': 'Entregue ao cliente', 'cancelada': 'Cancelada'}
+REM_EDITA = ('admin', 'qualidade', 'colaborador')   # o Gestor só consulta
+REM_TEXTOS = ('pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', 'dataEntrada', 'produto', 'codigo', 'quantidade', 'serie',
+              'garantia', 'defeito', 'servico', 'destino', 'destinoContato', 'nfRemessa', 'dataEnvio', 'transporte', 'previsao',
+              'orcamento', 'orcamentoStatus', 'nfRetorno', 'dataRetorno', 'laudo', 'dataEntrega', 'responsavel', 'observacoes',
+              'ncNumero')
+REM_OBRIG = [('pedido', 'Pedido nº'), ('cliente', 'Cliente'), ('produto', 'Produto / equipamento'), ('defeito', 'Defeito relatado')]
+# o que precisa estar preenchido para a remessa ficar em cada etapa (acumulativo)
+REM_ETAPA = {'enviada': [('destino', 'Empresa do conserto'), ('nfRemessa', 'NF de remessa'), ('dataEnvio', 'Data de envio')],
+             'retornada': [('nfRetorno', 'NF de retorno'), ('dataRetorno', 'Data de retorno')],
+             'concluida': [('dataEntrega', 'Data de entrega ao cliente')]}
+
+
+def rem_edita(user):
+    if user['perfil'] not in REM_EDITA:
+        raise ApiError(403, 'O perfil Gestor só consulta as remessas para conserto.')
+
+
+def rem_limpa(body):
+    return {k: str(body.get(k) or '').strip()[:20000] for k in REM_TEXTOS}
+
+
+def rem_load(con, rid):
+    r = con.execute('SELECT * FROM remessas WHERE id=?', (rid,)).fetchone()
+    if not r:
+        raise ApiError(404, 'Remessa não encontrada.')
+    return r
+
+
+def rem_falta(d, status):
+    """Campos que faltam para a remessa estar na etapa `status`."""
+    falta = [(k, l) for k, l in REM_OBRIG if not str(d.get(k) or '').strip()]
+    if status in REM_FLOW:
+        i = REM_FLOW.index(status)
+        for et in REM_FLOW[1:i + 1]:
+            falta += [(k, l) for k, l in REM_ETAPA.get(et, []) if not str(d.get(k) or '').strip()]
+    return falta
+
+
+def rem_anexos_meta(con, rid):
+    return [{'id': a['id'], 'nome': a['nome'], 'tipo': a['tipo'], 'tamanho': a['tamanho'], 'criadoEm': a['criado_em'], 'por': a['por'] or ''}
+            for a in con.execute('SELECT id,nome,tipo,tamanho,criado_em,por FROM remessa_anexos WHERE remessa_id=? ORDER BY criado_em', (rid,))]
+
+
+def rem_out(con, r, completo=True):
+    d = json.loads(r['data'])
+    out = {k: d.get(k, '') for k in REM_TEXTOS}
+    out.update(id=r['id'], numero=r['numero'], status=r['status'], version=r['version'], criadoEm=r['criado_em'],
+               criadoPor=r['criado_por'] or '', updatedAt=r['updated_at'], motivoCancelamento=d.get('motivoCancelamento', ''))
+    if completo:
+        out['anexos'] = rem_anexos_meta(con, r['id'])
+        out['historico'] = d.get('historico', [])
+    else:
+        out['nAnexos'] = con.execute('SELECT COUNT(*) FROM remessa_anexos WHERE remessa_id=?', (r['id'],)).fetchone()[0]
+    return out
+
+
+def rem_hist(d, user, acao):
+    d.setdefault('historico', []).append({'data': now_iso(), 'usuario': user['nome'], 'acao': acao})
+
+
+@route('GET', '/api/remessas')
+def r_remessas(h, con, user, body, q):
+    rows = con.execute('SELECT * FROM remessas ORDER BY ano DESC, seq DESC').fetchall()
+    return {'remessas': [rem_out(con, r, False) for r in rows], 'podeEditar': user['perfil'] in REM_EDITA}
+
+
+@route('GET', '/api/remessas/(?P<id>[\\w-]+)')
+def r_remessa_get(h, con, user, body, q, id):
+    return {'remessa': rem_out(con, rem_load(con, id))}
+
+
+@route('POST', '/api/remessas')
+def r_remessa_new(h, con, user, body, q):
+    rem_edita(user)
+    d = rem_limpa(body)
+    d['dataEntrada'] = d['dataEntrada'] or today()
+    d['responsavel'] = d['responsavel'] or user['nome']
+    falta = rem_falta(d, 'aguardando')
+    if falta:
+        raise ApiError(422, 'Preencha: ' + ', '.join(l for _, l in falta) + '.', campos=[k for k, _ in falta])
+    ano = date.today().year
+    with tx(con):
+        seq = (con.execute('SELECT MAX(seq) FROM remessas WHERE ano=?', (ano,)).fetchone()[0] or 0) + 1
+        numero = f'REM-{ano}-{seq:03d}'
+        rid = secrets.token_hex(8)
+        rem_hist(d, user, 'Remessa registrada')
+        con.execute('INSERT INTO remessas(id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    (rid, numero, ano, seq, 'aguardando', 1, now_iso(), user['nome'], now_iso(), json.dumps(d, ensure_ascii=False)))
+        audit(con, h, user, 'Remessa conserto', f'Registrou a remessa {numero}', f"Pedido {d['pedido']} · {d['cliente']}", ref=numero)
+    return {'remessa': rem_out(con, rem_load(con, rid))}
+
+
+@route('PUT', '/api/remessas/(?P<id>[\\w-]+)')
+def r_remessa_put(h, con, user, body, q, id):
+    rem_edita(user)
+    with tx(con):
+        r = rem_load(con, id)
+        if r['status'] in ('concluida', 'cancelada') and user['perfil'] != 'admin':
+            raise ApiError(409, f"Esta remessa está {REM_LABEL[r['status']].lower()}. Só o administrador altera.")
+        if int(body.get('version') or 0) != r['version']:
+            raise ApiError(409, 'Outra pessoa alterou esta remessa enquanto você editava. Recarregue para ver a versão atual.')
+        old = json.loads(r['data'])
+        d = rem_limpa(body)
+        falta = rem_falta(d, r['status'])
+        if falta:
+            raise ApiError(422, 'Na etapa atual estes campos não podem ficar vazios: ' + ', '.join(l for _, l in falta) + '.', campos=[k for k, _ in falta])
+        d['historico'] = old.get('historico', [])
+        d['motivoCancelamento'] = old.get('motivoCancelamento', '')
+        mud = [k for k in REM_TEXTOS if (old.get(k) or '') != d[k]]
+        if mud:
+            rem_hist(d, user, 'Dados alterados')
+            con.execute('UPDATE remessas SET data=?, version=version+1, updated_at=? WHERE id=?', (json.dumps(d, ensure_ascii=False), now_iso(), id))
+            audit(con, h, user, 'Remessa conserto', f"Alterou a remessa {r['numero']}", ', '.join(mud)[:300], ref=r['numero'])
+    return {'remessa': rem_out(con, rem_load(con, id))}
+
+
+@route('POST', '/api/remessas/(?P<id>[\\w-]+)/status')
+def r_remessa_status(h, con, user, body, q, id):
+    """Muda a etapa. Cancelar exige motivo; tirar de Entregue/Cancelada só o administrador."""
+    rem_edita(user)
+    novo = str(body.get('status') or '')
+    if novo not in REM_LABEL:
+        raise ApiError(400, 'Etapa inválida.')
+    motivo = str(body.get('motivo') or '').strip()[:1000]
+    with tx(con):
+        r = rem_load(con, id)
+        if novo == r['status']:
+            return {'remessa': rem_out(con, r)}
+        if r['status'] in ('concluida', 'cancelada') and user['perfil'] != 'admin':
+            raise ApiError(403, f"Só o administrador tira uma remessa de “{REM_LABEL[r['status']]}”.")
+        d = json.loads(r['data'])
+        if novo == 'cancelada':
+            if not motivo:
+                raise ApiError(422, 'Informe o motivo do cancelamento.')
+            d['motivoCancelamento'] = motivo
+        else:
+            falta = rem_falta(d, novo)
+            if falta:
+                raise ApiError(422, f"Para mover para “{REM_LABEL[novo]}”, preencha: " + ', '.join(l for _, l in falta) + '.',
+                               campos=[k for k, _ in falta])
+        acao = f"{REM_LABEL[r['status']]} → {REM_LABEL[novo]}" + (f': {motivo}' if motivo else '')
+        rem_hist(d, user, acao)
+        con.execute('UPDATE remessas SET status=?, data=?, version=version+1, updated_at=? WHERE id=?',
+                    (novo, json.dumps(d, ensure_ascii=False), now_iso(), id))
+        audit(con, h, user, 'Remessa conserto', f"Remessa {r['numero']}: {acao}"[:300], f"Pedido {d.get('pedido', '')}", ref=r['numero'])
+    return {'remessa': rem_out(con, rem_load(con, id))}
+
+
+@route('DELETE', '/api/remessas/(?P<id>[\\w-]+)')
+def r_remessa_del(h, con, user, body, q, id):
+    if user['perfil'] != 'admin':
+        raise ApiError(403, 'Somente o administrador exclui remessas. Para desistir de uma remessa, cancele-a.')
+    with tx(con):
+        r = rem_load(con, id)
+        con.execute('DELETE FROM remessas WHERE id=?', (id,))
+        d = json.loads(r['data'])
+        audit(con, h, user, 'Remessa conserto', f"Excluiu a remessa {r['numero']}", f"Pedido {d.get('pedido', '')} · {d.get('cliente', '')}", ref=r['numero'])
+    return {'ok': True}
+
+
+@route('POST', '/api/remessas/(?P<id>[\\w-]+)/anexos')
+def r_remessa_anexo_add(h, con, user, body, q, id):
+    rem_edita(user)
+    tipo, raw = decode_data_url(body.get('data'))
+    tipo = body.get('tipo') or tipo
+    if tipo not in FILE_TYPES:
+        raise ApiError(415, 'Formato não suportado. Use imagens ou PDF.')
+    if len(raw) > MAX_FILE:
+        raise ApiError(413, f'Arquivo maior que {MAX_FILE // 1024 // 1024} MB.')
+    nome = str(body.get('nome') or 'arquivo')[:200]
+    with tx(con):
+        r = rem_load(con, id)
+        d = json.loads(r['data'])
+        con.execute('INSERT INTO remessa_anexos(id,remessa_id,nome,tipo,tamanho,conteudo,criado_em,por) VALUES(?,?,?,?,?,?,?,?)',
+                    (secrets.token_hex(8), id, nome, tipo, len(raw), raw, now_iso(), user['nome']))
+        rem_hist(d, user, f'Anexo adicionado: {nome}')
+        con.execute('UPDATE remessas SET data=?, version=version+1, updated_at=? WHERE id=?', (json.dumps(d, ensure_ascii=False), now_iso(), id))
+        audit(con, h, user, 'Remessa conserto', f"Anexou arquivo na remessa {r['numero']}", nome, ref=r['numero'])
+    return {'remessa': rem_out(con, rem_load(con, id))}
+
+
+@route('GET', '/api/remessa-anexos/(?P<aid>[\\w-]+)')
+def r_remessa_anexo_get(h, con, user, body, q, aid):
+    a = con.execute('SELECT nome,tipo,conteudo FROM remessa_anexos WHERE id=?', (aid,)).fetchone()
+    if not a:
+        raise ApiError(404, 'Anexo não encontrado.')
+    h.send_bytes(bytes(a['conteudo']), a['tipo'], {'Content-Disposition': f"inline; filename*=UTF-8''{quote(a['nome'])}",
+                                                   'Cache-Control': 'private, max-age=604800'})
+    return None
+
+
+@route('DELETE', '/api/remessa-anexos/(?P<aid>[\\w-]+)')
+def r_remessa_anexo_del(h, con, user, body, q, aid):
+    rem_edita(user)
+    with tx(con):
+        a = con.execute('SELECT remessa_id,nome FROM remessa_anexos WHERE id=?', (aid,)).fetchone()
+        if not a:
+            raise ApiError(404, 'Anexo não encontrado.')
+        r = rem_load(con, a['remessa_id'])
+        d = json.loads(r['data'])
+        con.execute('DELETE FROM remessa_anexos WHERE id=?', (aid,))
+        rem_hist(d, user, f"Anexo removido: {a['nome']}")
+        con.execute('UPDATE remessas SET data=?, version=version+1, updated_at=? WHERE id=?', (json.dumps(d, ensure_ascii=False), now_iso(), r['id']))
+        audit(con, h, user, 'Remessa conserto', f"Removeu anexo da remessa {r['numero']}", a['nome'], ref=r['numero'])
+    return {'remessa': rem_out(con, rem_load(con, r['id']))}
 
 
 @route('PUT', '/api/config')

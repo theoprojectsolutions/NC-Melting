@@ -142,3 +142,31 @@ create index if not exists parecer_fotos_ord on nc.parecer_fotos (parecer_id, or
 alter table nc.pareceres     enable row level security;
 alter table nc.parecer_fotos enable row level security;
 revoke all on nc.pareceres, nc.parecer_fotos from anon, authenticated;
+
+-- Remessas para conserto — pacote de teste de 09/12/2026
+create table if not exists nc.remessas (
+  id          text primary key,
+  numero      text not null unique,
+  ano         integer not null,
+  seq         integer not null,
+  status      text not null,
+  version     integer not null default 1,
+  criado_em   text not null,
+  criado_por  text default '',
+  updated_at  text not null,
+  data        jsonb not null
+);
+create table if not exists nc.remessa_anexos (
+  id          text primary key,
+  remessa_id  text not null references nc.remessas(id) on delete cascade,
+  nome        text not null,
+  tipo        text not null,
+  tamanho     integer not null,
+  conteudo    bytea not null,
+  criado_em   text not null,
+  por         text
+);
+create index if not exists remessa_anexos_rem on nc.remessa_anexos (remessa_id);
+alter table nc.remessas       enable row level security;
+alter table nc.remessa_anexos enable row level security;
+revoke all on nc.remessas, nc.remessa_anexos from anon, authenticated;

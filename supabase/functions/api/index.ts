@@ -14,7 +14,7 @@ import postgres from 'npm:postgres@3.4.5';
 import { Buffer } from 'node:buffer';
 import { enviarSenha } from './email.ts';
 
-const VERSAO = '2.3-supabase';
+const VERSAO = '2.4-supabase';
 const SESSION_DAYS = 14;
 const MAX_BODY = 25 * 1024 * 1024;
 const MAX_FILE = 8 * 1024 * 1024;
@@ -1104,6 +1104,213 @@ route('GET', `/api/pareceres/${ID}/pdf`, async ({ user, params: { id } }) => {
   parecerVe(user);
   await parecerLoad(sql, id);
   throw new ApiError(503, PDF_NUVEM);
+});
+
+// ---------------------------------------------------------------- Remessas para conserto
+// Itens do cliente enviados para conserto (assistência técnica / fornecedor) e o retorno até a entrega ao cliente.
+// Etapas: aguardando -> enviada -> conserto -> retornada -> concluida (+ cancelada, com motivo).
+const REM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida'];
+const REM_LABEL: Record<string, string> = { aguardando: 'Aguardando envio', enviada: 'Enviada para conserto', conserto: 'Em conserto',
+  retornada: 'Retornou do conserto', concluida: 'Entregue ao cliente', cancelada: 'Cancelada' };
+const REM_EDITA = ['admin', 'qualidade', 'colaborador'];   // o Gestor só consulta
+const REM_TEXTOS = ['pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', 'dataEntrada', 'produto', 'codigo', 'quantidade', 'serie',
+  'garantia', 'defeito', 'servico', 'destino', 'destinoContato', 'nfRemessa', 'dataEnvio', 'transporte', 'previsao',
+  'orcamento', 'orcamentoStatus', 'nfRetorno', 'dataRetorno', 'laudo', 'dataEntrega', 'responsavel', 'observacoes',
+  'ncNumero'];
+const REM_OBRIG: [string, string][] = [['pedido', 'Pedido nº'], ['cliente', 'Cliente'], ['produto', 'Produto / equipamento'], ['defeito', 'Defeito relatado']];
+// o que precisa estar preenchido para a remessa ficar em cada etapa (acumulativo)
+const REM_ETAPA: Record<string, [string, string][]> = {
+  enviada: [['destino', 'Empresa do conserto'], ['nfRemessa', 'NF de remessa'], ['dataEnvio', 'Data de envio']],
+  retornada: [['nfRetorno', 'NF de retorno'], ['dataRetorno', 'Data de retorno']],
+  concluida: [['dataEntrega', 'Data de entrega ao cliente']] };
+
+function remEdita(user: Any) {
+  if (!REM_EDITA.includes(user.perfil)) throw new ApiError(403, 'O perfil Gestor só consulta as remessas para conserto.');
+}
+function remLimpa(body: Any) {
+  const d: Record<string, Any> = {};
+  for (const k of REM_TEXTOS) d[k] = sliceCp(pyStr(body[k] || '').trim(), 0, 20000);
+  return d;
+}
+async function remLoad(db: Db, rid: string) {
+  const [r] = await db`select * from nc.remessas where id=${rid}`;
+  if (!r) throw new ApiError(404, 'Remessa não encontrada.');
+  return r;
+}
+function remFalta(d: Any, status: string) {
+  // Campos que faltam para a remessa estar na etapa `status`.
+  const vazio = (k: string) => !str(d[k] || '').trim();
+  const falta = REM_OBRIG.filter(([k]) => vazio(k));
+  if (REM_FLOW.includes(status)) {
+    for (const et of REM_FLOW.slice(1, REM_FLOW.indexOf(status) + 1)) falta.push(...(REM_ETAPA[et] || []).filter(([k]) => vazio(k)));
+  }
+  return falta;
+}
+async function remAnexosMeta(db: Db, rid: string) {
+  const rows = await db`select id,nome,tipo,tamanho,criado_em,por from nc.remessa_anexos where remessa_id=${rid} order by criado_em`;
+  return rows.map((a: Any) => ({ id: a.id, nome: a.nome, tipo: a.tipo, tamanho: a.tamanho, criadoEm: a.criado_em, por: a.por || '' }));
+}
+async function remOut(db: Db, r: Any, completo = true) {
+  const d = r.data || {};
+  const out: Record<string, Any> = {};
+  for (const k of REM_TEXTOS) out[k] = d[k] ?? '';
+  Object.assign(out, { id: r.id, numero: r.numero, status: r.status, version: r.version, criadoEm: r.criado_em,
+    criadoPor: r.criado_por || '', updatedAt: r.updated_at, motivoCancelamento: d.motivoCancelamento ?? '' });
+  if (completo) {
+    out.anexos = await remAnexosMeta(db, r.id);
+    out.historico = d.historico ?? [];
+  } else {
+    const [c] = await db`select count(*)::int n from nc.remessa_anexos where remessa_id=${r.id}`;
+    out.nAnexos = c.n;
+  }
+  return out;
+}
+function remHist(d: Any, user: Any, acao: string) {
+  (d.historico = Array.isArray(d.historico) ? d.historico : []).push({ data: nowIso(), usuario: user.nome, acao });
+}
+const remFaltaMsg = (falta: [string, string][]) => falta.map(([, l]) => l).join(', ');
+
+route('GET', '/api/remessas', async ({ user }) => {
+  const rows = await sql`select * from nc.remessas order by ano desc, seq desc`;
+  const remessas = [];
+  for (const r of rows) remessas.push(await remOut(sql, r, false));
+  return { remessas, podeEditar: REM_EDITA.includes(user.perfil) };
+});
+
+route('GET', `/api/remessas/${ID}`, async ({ params: { id } }) => ({ remessa: await remOut(sql, await remLoad(sql, id)) }));
+
+route('POST', '/api/remessas', async ({ user, body, ip }) => {
+  remEdita(user);
+  const d = remLimpa(body);
+  d.dataEntrada = d.dataEntrada || today();
+  d.responsavel = d.responsavel || user.nome;
+  const falta = remFalta(d, 'aguardando');
+  if (falta.length) throw new ApiError(422, 'Preencha: ' + remFaltaMsg(falta) + '.', { campos: falta.map(([k]) => k) });
+  const ano = parseInt(today().slice(0, 4), 10);
+  const rid = tokenHex(8);
+  await tx(async t => {
+    const [m] = await t`select coalesce(max(seq),0)::int s from nc.remessas where ano=${ano}`;
+    const seq = m.s + 1;
+    const numero = `REM-${ano}-${String(seq).padStart(3, '0')}`;
+    remHist(d, user, 'Remessa registrada');
+    await t`insert into nc.remessas(id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data)
+      values(${rid},${numero},${ano},${seq},'aguardando',1,${nowIso()},${user.nome},${nowIso()},${t.json(d)})`;
+    await audit(t, ip, user, 'Remessa conserto', `Registrou a remessa ${numero}`, `Pedido ${d.pedido} · ${d.cliente}`, numero);
+  });
+  return { remessa: await remOut(sql, await remLoad(sql, rid)) };
+});
+
+route('PUT', `/api/remessas/${ID}`, async ({ user, body, params: { id }, ip }) => {
+  remEdita(user);
+  await tx(async t => {
+    const r = await remLoad(t, id);
+    if ((r.status === 'concluida' || r.status === 'cancelada') && user.perfil !== 'admin') {
+      throw new ApiError(409, `Esta remessa está ${REM_LABEL[r.status].toLowerCase()}. Só o administrador altera.`);
+    }
+    if (Number(body.version || 0) !== r.version) {
+      throw new ApiError(409, 'Outra pessoa alterou esta remessa enquanto você editava. Recarregue para ver a versão atual.');
+    }
+    const old = r.data || {};
+    const d = remLimpa(body);
+    const falta = remFalta(d, r.status);
+    if (falta.length) {
+      throw new ApiError(422, 'Na etapa atual estes campos não podem ficar vazios: ' + remFaltaMsg(falta) + '.', { campos: falta.map(([k]) => k) });
+    }
+    d.historico = old.historico ?? [];
+    d.motivoCancelamento = old.motivoCancelamento ?? '';
+    const mud = REM_TEXTOS.filter(k => (old[k] || '') !== d[k]);
+    if (mud.length) {
+      remHist(d, user, 'Dados alterados');
+      await t`update nc.remessas set data=${t.json(d)}, version=version+1, updated_at=${nowIso()} where id=${id}`;
+      await audit(t, ip, user, 'Remessa conserto', `Alterou a remessa ${r.numero}`, sliceCp(mud.join(', '), 0, 300), r.numero);
+    }
+  });
+  return { remessa: await remOut(sql, await remLoad(sql, id)) };
+});
+
+route('POST', `/api/remessas/${ID}/status`, async ({ user, body, params: { id }, ip }) => {
+  // Muda a etapa. Cancelar exige motivo; tirar de Entregue/Cancelada só o administrador.
+  remEdita(user);
+  const novo = pyStr(body.status || '');
+  if (!(novo in REM_LABEL)) throw new ApiError(400, 'Etapa inválida.');
+  const motivo = sliceCp(pyStr(body.motivo || '').trim(), 0, 1000);
+  return await tx(async t => {
+    const r = await remLoad(t, id);
+    if (novo === r.status) return { remessa: await remOut(t, r) };
+    if ((r.status === 'concluida' || r.status === 'cancelada') && user.perfil !== 'admin') {
+      throw new ApiError(403, `Só o administrador tira uma remessa de “${REM_LABEL[r.status]}”.`);
+    }
+    const d = r.data || {};
+    if (novo === 'cancelada') {
+      if (!motivo) throw new ApiError(422, 'Informe o motivo do cancelamento.');
+      d.motivoCancelamento = motivo;
+    } else {
+      const falta = remFalta(d, novo);
+      if (falta.length) {
+        throw new ApiError(422, `Para mover para “${REM_LABEL[novo]}”, preencha: ` + remFaltaMsg(falta) + '.', { campos: falta.map(([k]) => k) });
+      }
+    }
+    const acao = `${REM_LABEL[r.status]} → ${REM_LABEL[novo]}` + (motivo ? `: ${motivo}` : '');
+    remHist(d, user, acao);
+    await t`update nc.remessas set status=${novo}, data=${t.json(d)}, version=version+1, updated_at=${nowIso()} where id=${id}`;
+    await audit(t, ip, user, 'Remessa conserto', sliceCp(`Remessa ${r.numero}: ${acao}`, 0, 300), `Pedido ${d.pedido ?? ''}`, r.numero);
+    return { remessa: await remOut(t, await remLoad(t, id)) };
+  });
+});
+
+route('DELETE', `/api/remessas/${ID}`, async ({ user, params: { id }, ip }) => {
+  if (user.perfil !== 'admin') throw new ApiError(403, 'Somente o administrador exclui remessas. Para desistir de uma remessa, cancele-a.');
+  await tx(async t => {
+    const r = await remLoad(t, id);
+    await t`delete from nc.remessas where id=${id}`;
+    const d = r.data || {};
+    await audit(t, ip, user, 'Remessa conserto', `Excluiu a remessa ${r.numero}`, `Pedido ${d.pedido ?? ''} · ${d.cliente ?? ''}`, r.numero);
+  });
+  return { ok: true };
+});
+
+route('POST', `/api/remessas/${ID}/anexos`, async ({ user, body, params: { id }, ip }) => {
+  remEdita(user);
+  let [tipo, raw] = decodeDataUrl(body.data);
+  tipo = body.tipo || tipo;
+  if (!FILE_TYPES.has(tipo)) throw new ApiError(415, 'Formato não suportado. Use imagens ou PDF.');
+  if (raw.length > MAX_FILE) throw new ApiError(413, `Arquivo maior que ${MAX_FILE / 1024 / 1024} MB.`);
+  const nome = sliceCp(pyStr(body.nome || 'arquivo'), 0, 200);
+  await tx(async t => {
+    const r = await remLoad(t, id);
+    const d = r.data || {};
+    await t`insert into nc.remessa_anexos(id,remessa_id,nome,tipo,tamanho,conteudo,criado_em,por)
+      values(${tokenHex(8)},${id},${nome},${tipo},${raw.length},${Buffer.from(raw)},${nowIso()},${user.nome})`;
+    remHist(d, user, `Anexo adicionado: ${nome}`);
+    await t`update nc.remessas set data=${t.json(d)}, version=version+1, updated_at=${nowIso()} where id=${id}`;
+    await audit(t, ip, user, 'Remessa conserto', `Anexou arquivo na remessa ${r.numero}`, nome, r.numero);
+  });
+  return { remessa: await remOut(sql, await remLoad(sql, id)) };
+});
+
+route('GET', '/api/remessa-anexos/(?<aid>[\\p{L}\\p{N}_-]+)', async ({ params: { aid } }) => {
+  const [a] = await sql`select nome,tipo,conteudo from nc.remessa_anexos where id=${aid}`;
+  if (!a) throw new ApiError(404, 'Anexo não encontrado.');
+  return new Raw(new Uint8Array(a.conteudo), a.tipo, {
+    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(a.nome)}`,
+    'Cache-Control': 'private, max-age=604800',
+  });
+});
+
+route('DELETE', '/api/remessa-anexos/(?<aid>[\\p{L}\\p{N}_-]+)', async ({ user, params: { aid }, ip }) => {
+  remEdita(user);
+  const rid = await tx(async t => {
+    const [a] = await t`select remessa_id,nome from nc.remessa_anexos where id=${aid}`;
+    if (!a) throw new ApiError(404, 'Anexo não encontrado.');
+    const r = await remLoad(t, a.remessa_id);
+    const d = r.data || {};
+    await t`delete from nc.remessa_anexos where id=${aid}`;
+    remHist(d, user, `Anexo removido: ${a.nome}`);
+    await t`update nc.remessas set data=${t.json(d)}, version=version+1, updated_at=${nowIso()} where id=${r.id}`;
+    await audit(t, ip, user, 'Remessa conserto', `Removeu anexo da remessa ${r.numero}`, a.nome, r.numero);
+    return r.id as string;
+  });
+  return { remessa: await remOut(sql, await remLoad(sql, rid)) };
 });
 
 route('PUT', '/api/config', async ({ user, body, ip }) => {

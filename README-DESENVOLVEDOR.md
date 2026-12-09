@@ -3,7 +3,42 @@
 Sistema web multiusuário para registro e tratamento de Não Conformidades (NCs), usado na rede interna (LAN).
 Versão do servidor: **2.0** · Data deste pacote: **09/12/2026**.
 
+> **VERSÃO DE TESTE.** Este pacote traz o módulo **Remessas para conserto**, que ainda está em teste e **não está no sistema oficial**. Fora isso, é igual ao pacote oficial de 09/12/2026. Para testar, suba uma instância separada (`python server.py --port 8081 --data C:\caminho\teste`), nunca sobre o banco oficial.
+
 ---
+
+## Em teste: Remessas para conserto
+
+Exige **reiniciar o servidor** (mudou `server.py`). As tabelas novas são criadas sozinhas no start.
+
+- **Banco**: `remessas` (`numero` único `REM-{aaaa}-{seq:03d}`, `ano`, `seq`, `status`, `version`, dados em JSON na coluna `data`) e `remessa_anexos` (BLOB, imagens ou PDF; `ON DELETE CASCADE`).
+- **Etapas** (`REM_FLOW` em `server.py` e `RM_FLOW` em `remessas.js`): `aguardando` (Aguardando envio) → `enviada` (Enviada para conserto) → `conserto` (Em conserto) → `retornada` (Retornou do conserto) → `concluida` (Entregue ao cliente), mais `cancelada`.
+- **Requisitos por etapa** (acumulativos, `rem_falta`/`REM_ETAPA`; o front espelha em `rmFalta`/`RM_ETAPA`):
+  - para registrar: pedido, cliente, produto e defeito;
+  - para Enviada: empresa do conserto, NF de remessa e data de envio;
+  - para Retornou: NF de retorno e data de retorno;
+  - para Entregue: data de entrega.
+  
+  Cancelar exige motivo (`motivoCancelamento`).
+- **Permissões**: `REM_EDITA` = admin, qualidade, colaborador (o Gestor só consulta). Só o admin tira uma remessa de Entregue/Cancelada e só ele exclui. Tudo vai para a auditoria com tipo `Remessa conserto`.
+- **Campos** (`REM_TEXTOS`):
+  - cliente e pedido: `pedido`, `cliente`, `codCliente`, `contato`, `nfCliente`, `dataEntrada`;
+  - item: `produto`, `codigo`, `quantidade`, `serie`, `garantia`, `defeito`, `servico`;
+  - envio: `destino`, `destinoContato`, `nfRemessa`, `dataEnvio`, `transporte`, `previsao`;
+  - orçamento: `orcamento`, `orcamentoStatus`;
+  - retorno e entrega: `nfRetorno`, `dataRetorno`, `laudo`, `dataEntrega`;
+  - outros: `responsavel`, `observacoes`, `ncNumero`.
+- **Telas** (`public/remessas.js`, carregado depois de `pareceres.js`):
+  - rota `#/remessas` com o quadro por etapa (arrastar cartão chama `POST /status`) e a lista, escolhidos por `localStorage['nc-rm-modo']`;
+  - rota `#/remessa/{id|nova}` com o formulário, o stepper, os anexos e a barra de ações com o botão da próxima etapa (`RM_PROX`).
+  
+  Atributos próprios: `data-rm`, `data-rmf`, `data-ract`. Estilos `.rm-*` no fim de `styles.css`. Ícone `truck` em `app.js`.
+- **API**:
+  - `GET/POST /api/remessas`;
+  - `GET/PUT/DELETE /api/remessas/{id}` (o `PUT` exige `version`, com 409 em conflito);
+  - `POST /api/remessas/{id}/status {status, motivo?}` (422 com `campos` se faltar algo);
+  - `POST /api/remessas/{id}/anexos`;
+  - `GET/DELETE /api/remessa-anexos/{aid}`.
 
 ## Novidades de 09/12/2026: Relatórios Qualidade (Parecer de Qualidade)
 
@@ -177,4 +212,9 @@ O sistema também roda na internet, além da rede interna:
 - Tabelas `nc.pareceres` e `nc.parecer_fotos` (fim de `supabase/schema.sql`); rotas iguais às do `server.py` na Edge Function `api` (versão 2.3-supabase).
 - **PDF**: na nuvem não há Edge/Chrome no servidor. `GET /api/pareceres/{id}/pdf` responde 503 e `pdfServidor` vem `false`; o botão **Baixar PDF** abre a folha (`parecer.html?print=1`) e o usuário escolhe "Salvar como PDF". Ao emitir, o parecer fica travado no banco (sem PDF arquivado).
 - Folha e fotos usam a sessão do sistema em `?t=` (mesmo token do `localStorage`), como os anexos das NCs. Ajustes em `public/parecer.html` (carrega `config.js`), `public/parecer-folha.js` e `public/pareceres.js`.
+
+### Remessas para conserto na versão online (09/12/2026)
+- Publicado no sistema oficial a pedido do Théo (o pacote veio marcado como versão de teste).
+- Tabelas `nc.remessas` e `nc.remessa_anexos` (fim de `supabase/schema.sql`); rotas iguais às do `server.py` na Edge Function `api` (versão 2.4-supabase).
+- Em `public/remessas.js`, miniaturas e "ver anexo" usam `apiURL()` (sessão em `?t=`).
 
