@@ -6,24 +6,20 @@
    ========================================================= */
 'use strict';
 const RM = { lista: null, podeEditar: false, d: null, pend: [], modo: 'quadro', f: { q: '' } };
-const RM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida'];
+const RM_FLOW = ['aguardando', 'conserto', 'concluida'];
 const RM_ST = {
   rascunho:   { label: 'Rascunho',              color: '#64748b' },
-  aguardando: { label: 'Aguardando envio',      color: '#94a3b8' },
-  enviada:    { label: 'Enviada para conserto', color: '#38bdf8' },
+  aguardando: { label: 'Registro',              color: '#38bdf8' },
   conserto:   { label: 'Em conserto',           color: '#a78bfa' },
-  retornada:  { label: 'Retornou do conserto',  color: '#f5a524' },
-  concluida:  { label: 'Entregue ao cliente',   color: '#34d399' },
+  concluida:  { label: 'Finalizado',            color: '#34d399' },
   cancelada:  { label: 'Cancelada',             color: '#7d8ea3' },
 };
 const RM_OBRIG = { pedido: 'Pedido nº', cliente: 'Cliente', produto: 'Produto / equipamento', defeito: 'Defeito relatado' };
 const RM_ETAPA = {};   // campos extras exigidos por etapa (hoje nenhum; o servidor confere igual)
 const RM_PROX = {   // botão principal de cada etapa
   rascunho: ['aguardando', 'Registrar remessa', 'Registrar'],
-  aguardando: ['enviada', 'Marcar como enviada', 'Enviar'],
-  enviada: ['conserto', 'Confirmar que está em conserto', 'Em conserto'],
-  conserto: ['retornada', 'Marcar retorno do conserto', 'Retornou'],
-  retornada: ['concluida', 'Entregar ao cliente', 'Entregar'],
+  aguardando: ['conserto', 'Mover para Em conserto', 'Em conserto'],
+  conserto: ['concluida', 'Finalizar remessa', 'Finalizar'],
 };
 const RM_GARANTIA = [['sim', 'Em garantia', '#34d399'], ['nao', 'Fora de garantia', '#f5a524'], ['verificar', 'A verificar', '#94a3b8']];
 const rmPill = k => `<span class="pill" style="--c:${RM_ST[k]?.color || '#94a3b8'}"><i></i>${RM_ST[k]?.label || k}</span>`;
@@ -31,6 +27,8 @@ const rmVazio = () => ({ id: '', numero: '', status: 'rascunho', version: 0, ped
   dataEntrada: todayISO(), produto: '', codigo: '', quantidade: '1', serie: '', garantia: '', defeito: '', servico: '', destino: '', destinoContato: '',
   nfRemessa: '', dataEnvio: '', transporte: '', previsao: '', orcamento: '', orcamentoStatus: '', nfRetorno: '', dataRetorno: '', laudo: '',
   dataEntrega: '', responsavel: S.me.nome, observacoes: '', ncNumero: '', anexos: [], historico: [] });
+/** Coluna do quadro: rascunho fica em Registro e cancelada em Finalizado. */
+const rmColuna = st => st === 'rascunho' ? 'aguardando' : st === 'cancelada' ? 'concluida' : st;
 const rmFechada = d => d.status === 'concluida' || d.status === 'cancelada';
 const rmEdita = () => RM.podeEditar && RM.d && (!rmFechada(RM.d) || isAdmin());
 /** Campos que faltam para a remessa estar na etapa `st` (acumulativo, como no servidor). */
@@ -63,7 +61,7 @@ function drawRemessas() {
   const novo = RM.podeEditar ? `<a class="btn btn-primary" href="#/remessa/nova">${icon('plus')}<span>Nova remessa</span></a>` : '';
   if (!L.length) {
     v.innerHTML = `<div class="card pf-vazio">${icon('truck')}<h2>Nenhuma remessa para conserto</h2>
-      <p>Registre aqui cada item do cliente que vai para conserto: pedido, cliente, defeito e para onde foi. O quadro mostra em que etapa cada um está, do envio até a entrega ao cliente.</p>${novo}</div>`;
+      <p>Registre aqui cada item do cliente que vai para conserto: pedido, cliente, defeito e para onde foi. O quadro mostra em que etapa cada um está: Registro, Em conserto e Finalizado.</p>${novo}</div>`;
     return;
   }
   v.innerHTML = `
@@ -75,7 +73,7 @@ function drawRemessas() {
       </div>
       <span class="sp" style="flex:1"></span>${novo}
     </div>
-    ${RM.modo === 'quadro' && RM.podeEditar ? '<p class="muted" style="margin:-4px 0 12px;font-size:13px">Arraste um cartão para mudar a remessa de etapa. Cancelar pede o motivo.</p>' : ''}
+    ${RM.modo === 'quadro' && RM.podeEditar ? '<p class="muted" style="margin:-4px 0 12px;font-size:13px">Arraste um cartão para mudar a remessa de etapa. Para cancelar, abra a remessa e use Cancelar remessa (pede o motivo).</p>' : ''}
     <div id="rm-body"></div>`;
   drawRemessasCorpo();
 }
@@ -98,19 +96,19 @@ function drawRemessasCorpo() {
       </tbody></table></div>`;
     return;
   }
-  // a coluna Rascunho só aparece quando há rascunho visível (seus ou, para a gestão/Qualidade, de todos)
-  const cols = [...(rows.some(r => r.status === 'rascunho') ? ['rascunho'] : []), ...RM_FLOW, 'cancelada'];
-  box.innerHTML = `<div class="kanban rm-kanban" style="grid-template-columns:repeat(${cols.length}, minmax(${cols.length > 6 ? 148 : 170}px,1fr))">${cols.map(k => {
-    const list = rows.filter(r => r.status === k).sort((a, b) => b.numero.localeCompare(a.numero));
-    const shown = k === 'concluida' || k === 'cancelada' ? list.slice(0, 15) : list;
+  // três colunas: rascunhos ficam em Registro e canceladas em Finalizado, cada um com a sua etiqueta
+  const cols = RM_FLOW;
+  box.innerHTML = `<div class="kanban rm-kanban" style="grid-template-columns:repeat(${cols.length}, minmax(220px,1fr))">${cols.map(k => {
+    const list = rows.filter(r => rmColuna(r.status) === k).sort((a, b) => (a.status === 'rascunho') - (b.status === 'rascunho') || (a.status === 'cancelada') - (b.status === 'cancelada') || b.numero.localeCompare(a.numero));
+    const shown = k === 'concluida' ? list.slice(0, 15) : list;
     return `<div class="kcol" data-col="${k}">
       <div class="kcol-h" style="--c:${RM_ST[k].color}">${RM_ST[k].label}<span>${list.length}</span></div>
       ${shown.map(r => `<div class="kcard rm-card" draggable="${RM.podeEditar && (!rmFechada(r) || isAdmin())}" data-ract="open" data-id="${r.id}" style="--sc:${RM_ST[r.status].color}">
-        <div class="khead"><span class="num">${esc(r.numero)}</span></div>
+        <div class="khead"><span class="num">${esc(r.numero)}</span>${r.status === 'rascunho' || r.status === 'cancelada' ? rmPill(r.status) : ''}</div>
         <div class="rm-ped">Pedido <b>${esc(r.pedido || "—")}</b></div>
         ${r.cliente ? `<div class="kcli" title="Cliente">${icon('building')}<span>${esc(r.cliente.toUpperCase())}</span></div>` : ''}
         <span class="tt">${esc(r.produto)}${r.quantidade && r.quantidade !== '1' ? ` <small>(${esc(r.quantidade)})</small>` : ''}</span>
-        ${k === 'cancelada' && r.motivoCancelamento ? `<div class="rm-motivo" title="Motivo do cancelamento">${esc(r.motivoCancelamento)}</div>` : ''}
+        ${r.status === 'cancelada' && r.motivoCancelamento ? `<div class="rm-motivo" title="Motivo do cancelamento">${esc(r.motivoCancelamento)}</div>` : ''}
         <div class="meta kfoot"><span class="kdata" title="Recebido do cliente em">${icon('calendar')}${fmtD(r.dataEntrada)}</span>${r.nAnexos ? `<span title="Anexos">${icon('file')}${r.nAnexos}</span>` : ''}${r.garantia === 'sim' ? '<span class="tag">Garantia</span>' : ''}</div>
       </div>`).join('')}
       ${!list.length ? '<div class="kempty">Nenhuma remessa nesta etapa.</div>' : ''}
@@ -127,7 +125,7 @@ function drawRemessasCorpo() {
     col.addEventListener('dragleave', () => col.classList.remove('over'));
     col.addEventListener('drop', async e => {
       e.preventDefault(); col.classList.remove('over');
-      const r = RM.lista.find(x => x.id === dragId); if (!r || r.status === col.dataset.col) return;
+      const r = RM.lista.find(x => x.id === dragId); if (!r || rmColuna(r.status) === col.dataset.col) return;
       const novo = await rmMover(r, col.dataset.col);
       if (novo) { Object.assign(r, novo); drawRemessasCorpo(); }
     });
@@ -138,7 +136,7 @@ async function rmMover(r, novo) {
   let motivo = '';
   if (novo === 'rascunho') { toast('Uma remessa registrada não volta a ser rascunho', 'err'); return null; }
   if (novo === 'cancelada') {
-    motivo = await askText('Cancelar remessa', `Cancelar a remessa <b>${esc(r.numero)}</b> do pedido <b>${esc(r.pedido)}</b>? Ela vai para a coluna Cancelada com o motivo.`, 'Motivo do cancelamento');
+    motivo = await askText('Cancelar remessa', `Cancelar a remessa <b>${esc(r.numero)}</b> do pedido <b>${esc(r.pedido)}</b>? Ela vai para a coluna Finalizado, marcada como cancelada, com o motivo.`, 'Motivo do cancelamento');
     if (motivo == null) return null;
     if (!motivo.trim()) { toast('Informe o motivo do cancelamento', 'err'); return null; }
   } else {
@@ -214,7 +212,7 @@ function drawRemessa() {
   const ncs = [...S.ncs].sort((a, b) => (b.numero || '').localeCompare(a.numero || ''));
   let banner = '';
   if (d.status === 'cancelada') banner = `<div class="banner mute">${icon('ban')}<div>Remessa <b>cancelada</b>. Motivo: ${esc(d.motivoCancelamento || '—')}${isAdmin() ? ' · O administrador pode reativá-la.' : ''}</div></div>`;
-  else if (d.status === 'concluida') banner = `<div class="banner ok">${icon('checkc')}<div>Item <b>entregue ao cliente</b>. Remessa concluída.</div></div>`;
+  else if (d.status === 'concluida') banner = `<div class="banner ok">${icon('checkc')}<div>Remessa <b>finalizada</b>.</div></div>`;
   else if (d.status === 'rascunho' && d.id) banner = `<div class="banner info">${icon('edit')}<div>Este é um <b>rascunho</b>: só quem criou e a gestão/Qualidade veem. Quando estiver completo, clique em <b>Registrar remessa</b> para ela entrar no quadro.</div></div>`;
   else if (!RM.podeEditar) banner = `<div class="banner mute">${icon('lock')}<div>Você está <b>consultando</b> esta remessa.</div></div>`;
   const sec1 = rmSec('building', 'Cliente e pedido', 'De quem é o item e a qual pedido se refere.', `<div class="grid">
@@ -385,7 +383,7 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'reativar': {
-      const alvo = d.status === 'cancelada' ? 'aguardando' : 'retornada';
+      const alvo = d.status === 'cancelada' ? 'aguardando' : 'conserto';
       if (!(await confirmBox(d.status === 'cancelada' ? 'Reativar remessa' : 'Reabrir remessa', `A remessa <b>${esc(d.numero)}</b> volta para <b>${RM_ST[alvo].label}</b>.`, 'Confirmar'))) break;
       try { RM.d = (await api('POST', `/remessas/${d.id}/status`, { status: alvo })).remessa; RM.lista = null; drawRemessa(); toast(`${RM.d.numero}: ${RM_ST[alvo].label}`); }
       catch (err) { toast(err.message, 'err'); }
