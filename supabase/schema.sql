@@ -170,3 +170,6 @@ create index if not exists remessa_anexos_rem on nc.remessa_anexos (remessa_id);
 alter table nc.remessas       enable row level security;
 alter table nc.remessa_anexos enable row level security;
 revoke all on nc.remessas, nc.remessa_anexos from anon, authenticated;
+
+-- Remessas: etapas "enviada" e "retornada" saíram (10/12/2026)
+update nc.remessas set status='conserto' where status in ('enviada','retornada');

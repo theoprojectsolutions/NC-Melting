@@ -168,6 +168,9 @@ def init_db():
     con = db()
     con.execute('PRAGMA journal_mode=WAL')
     con.executescript(SCHEMA)
+    # remessas: as etapas "enviada" e "retornada" saíram do quadro (10/12/2026); passam para "Em conserto"
+    con.execute("UPDATE remessas SET status='conserto' WHERE status IN ('enviada','retornada')")
+    con.commit()
     con.close()
 
 
@@ -1289,10 +1292,10 @@ def r_parecer_pdf(h, con, user, body, q, id):
 
 # ---------------------------------------------------------------- Remessas para conserto
 # Itens do cliente enviados para conserto (assistência técnica / fornecedor) e o retorno até a entrega ao cliente.
-# Etapas: aguardando -> enviada -> conserto -> retornada -> concluida (+ cancelada, com motivo).
-REM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida']
-REM_LABEL = {'rascunho': 'Rascunho', 'aguardando': 'Aguardando envio', 'enviada': 'Enviada para conserto', 'conserto': 'Em conserto',
-             'retornada': 'Retornou do conserto', 'concluida': 'Entregue ao cliente', 'cancelada': 'Cancelada'}
+# Etapas: aguardando (Registro) -> conserto (Em conserto) -> concluida (Finalizado), mais cancelada (com motivo).
+# As antigas "enviada" e "retornada" saíram (10/12/2026); init_db passa as que existirem para "conserto".
+REM_FLOW = ['aguardando', 'conserto', 'concluida']
+REM_LABEL = {'rascunho': 'Rascunho', 'aguardando': 'Registro', 'conserto': 'Em conserto', 'concluida': 'Finalizado', 'cancelada': 'Cancelada'}
 REM_EDITA = ('admin', 'qualidade', 'colaborador')   # o Gestor só consulta
 REM_TEXTOS = ('pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', 'dataEntrada', 'produto', 'codigo', 'quantidade', 'serie',
               'garantia', 'defeito', 'servico', 'destino', 'destinoContato', 'nfRemessa', 'dataEnvio', 'transporte', 'previsao',

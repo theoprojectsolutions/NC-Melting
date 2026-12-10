@@ -14,7 +14,7 @@ import postgres from 'npm:postgres@3.4.5';
 import { Buffer } from 'node:buffer';
 import { enviarSenha } from './email.ts';
 
-const VERSAO = '2.5-supabase';
+const VERSAO = '2.6-supabase';
 const SESSION_DAYS = 14;
 const MAX_BODY = 25 * 1024 * 1024;
 const MAX_FILE = 8 * 1024 * 1024;
@@ -1108,10 +1108,10 @@ route('GET', `/api/pareceres/${ID}/pdf`, async ({ user, params: { id } }) => {
 
 // ---------------------------------------------------------------- Remessas para conserto
 // Itens do cliente enviados para conserto (assistência técnica / fornecedor) e o retorno até a entrega ao cliente.
-// Etapas: aguardando -> enviada -> conserto -> retornada -> concluida (+ cancelada, com motivo).
-const REM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida'];
-const REM_LABEL: Record<string, string> = { rascunho: 'Rascunho', aguardando: 'Aguardando envio', enviada: 'Enviada para conserto', conserto: 'Em conserto',
-  retornada: 'Retornou do conserto', concluida: 'Entregue ao cliente', cancelada: 'Cancelada' };
+// Etapas: aguardando (Registro) -> conserto (Em conserto) -> concluida (Finalizado), mais cancelada (com motivo).
+// As antigas "enviada" e "retornada" saíram (10/12/2026); a migração nc_remessas_tres_etapas passou as que existiam para "conserto".
+const REM_FLOW = ['aguardando', 'conserto', 'concluida'];
+const REM_LABEL: Record<string, string> = { rascunho: 'Rascunho', aguardando: 'Registro', conserto: 'Em conserto', concluida: 'Finalizado', cancelada: 'Cancelada' };
 const REM_EDITA = ['admin', 'qualidade', 'colaborador'];   // o Gestor só consulta
 const REM_TEXTOS = ['pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', 'dataEntrada', 'produto', 'codigo', 'quantidade', 'serie',
   'garantia', 'defeito', 'servico', 'destino', 'destinoContato', 'nfRemessa', 'dataEnvio', 'transporte', 'previsao',
