@@ -732,6 +732,7 @@ def r_login(h, con, user, body, q):
         token = new_session(con, r['id'])
     audit(con, h, r, 'Acesso', 'Entrou no sistema')
     h.set_cookie(token)
+    h.set_auto(True)
     return {'ok': True}
 
 
@@ -746,6 +747,7 @@ def r_logout(h, con, user, body, q):
             audit(con, h, s, 'Acesso', 'Saiu do sistema')
         con.execute('DELETE FROM sessions WHERE token=?', (tok,))
     h.set_cookie('', clear=True)
+    h.set_auto(False)
     return {'ok': True}
 
 
@@ -1289,7 +1291,7 @@ def r_parecer_pdf(h, con, user, body, q, id):
 # Itens do cliente enviados para conserto (assistência técnica / fornecedor) e o retorno até a entrega ao cliente.
 # Etapas: aguardando -> enviada -> conserto -> retornada -> concluida (+ cancelada, com motivo).
 REM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida']
-REM_LABEL = {'aguardando': 'Aguardando envio', 'enviada': 'Enviada para conserto', 'conserto': 'Em conserto',
+REM_LABEL = {'rascunho': 'Rascunho', 'aguardando': 'Aguardando envio', 'enviada': 'Enviada para conserto', 'conserto': 'Em conserto',
              'retornada': 'Retornou do conserto', 'concluida': 'Entregue ao cliente', 'cancelada': 'Cancelada'}
 REM_EDITA = ('admin', 'qualidade', 'colaborador')   # o Gestor só consulta
 REM_TEXTOS = ('pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', 'dataEntrada', 'produto', 'codigo', 'quantidade', 'serie',
@@ -1298,9 +1300,7 @@ REM_TEXTOS = ('pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', 'dataEn
               'ncNumero')
 REM_OBRIG = [('pedido', 'Pedido nº'), ('cliente', 'Cliente'), ('produto', 'Produto / equipamento'), ('defeito', 'Defeito relatado')]
 # o que precisa estar preenchido para a remessa ficar em cada etapa (acumulativo)
-REM_ETAPA = {'enviada': [('destino', 'Empresa do conserto'), ('nfRemessa', 'NF de remessa'), ('dataEnvio', 'Data de envio')],
-             'retornada': [('nfRetorno', 'NF de retorno'), ('dataRetorno', 'Data de retorno')],
-             'concluida': [('dataEntrega', 'Data de entrega ao cliente')]}
+REM_ETAPA = {}   # sem campos extras por etapa (envio, orçamento e retorno saíram do formulário)
 
 
 def rem_edita(user):
@@ -1317,6 +1317,13 @@ def rem_load(con, rid):
     if not r:
         raise ApiError(404, 'Remessa não encontrada.')
     return r
+
+
+def rem_ve_rascunho(user, r):
+    """Rascunho: só quem criou e Administrador, Gestor e Qualidade veem (como a NC em rascunho)."""
+    if r['status'] != 'rascunho' or user['perfil'] in ('admin', 'gestor', 'qualidade'):
+        return True
+    return json.loads(r['data']).get('autorId') == user['id']
 
 
 def rem_falta(d, status):
@@ -1354,12 +1361,15 @@ def rem_hist(d, user, acao):
 @route('GET', '/api/remessas')
 def r_remessas(h, con, user, body, q):
     rows = con.execute('SELECT * FROM remessas ORDER BY ano DESC, seq DESC').fetchall()
-    return {'remessas': [rem_out(con, r, False) for r in rows], 'podeEditar': user['perfil'] in REM_EDITA}
+    return {'remessas': [rem_out(con, r, False) for r in rows if rem_ve_rascunho(user, r)], 'podeEditar': user['perfil'] in REM_EDITA}
 
 
 @route('GET', '/api/remessas/(?P<id>[\\w-]+)')
 def r_remessa_get(h, con, user, body, q, id):
-    return {'remessa': rem_out(con, rem_load(con, id))}
+    r = rem_load(con, id)
+    if not rem_ve_rascunho(user, r):
+        raise ApiError(404, 'Remessa não encontrada.')
+    return {'remessa': rem_out(con, r)}
 
 
 @route('POST', '/api/remessas')
@@ -1368,18 +1378,25 @@ def r_remessa_new(h, con, user, body, q):
     d = rem_limpa(body)
     d['dataEntrada'] = d['dataEntrada'] or today()
     d['responsavel'] = d['responsavel'] or user['nome']
-    falta = rem_falta(d, 'aguardando')
-    if falta:
-        raise ApiError(422, 'Preencha: ' + ', '.join(l for _, l in falta) + '.', campos=[k for k, _ in falta])
+    d['autorId'] = user['id']
+    rascunho = bool(body.get('rascunho'))
+    if rascunho:
+        if not any(d[k] for k in ('pedido', 'cliente', 'produto')):
+            raise ApiError(422, 'Para salvar o rascunho, preencha ao menos o pedido, o cliente ou o produto.', campos=['pedido'])
+    else:
+        falta = rem_falta(d, 'aguardando')
+        if falta:
+            raise ApiError(422, 'Preencha: ' + ', '.join(l for _, l in falta) + '.', campos=[k for k, _ in falta])
+    status = 'rascunho' if rascunho else 'aguardando'
     ano = date.today().year
     with tx(con):
         seq = (con.execute('SELECT MAX(seq) FROM remessas WHERE ano=?', (ano,)).fetchone()[0] or 0) + 1
         numero = f'REM-{ano}-{seq:03d}'
         rid = secrets.token_hex(8)
-        rem_hist(d, user, 'Remessa registrada')
+        rem_hist(d, user, 'Rascunho salvo' if rascunho else 'Remessa registrada')
         con.execute('INSERT INTO remessas(id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                    (rid, numero, ano, seq, 'aguardando', 1, now_iso(), user['nome'], now_iso(), json.dumps(d, ensure_ascii=False)))
-        audit(con, h, user, 'Remessa conserto', f'Registrou a remessa {numero}', f"Pedido {d['pedido']} · {d['cliente']}", ref=numero)
+                    (rid, numero, ano, seq, status, 1, now_iso(), user['nome'], now_iso(), json.dumps(d, ensure_ascii=False)))
+        audit(con, h, user, 'Remessa conserto', f"{'Salvou o rascunho da' if rascunho else 'Registrou a'} remessa {numero}", f"Pedido {d['pedido']} · {d['cliente']}", ref=numero)
     return {'remessa': rem_out(con, rem_load(con, rid))}
 
 
@@ -1388,17 +1405,22 @@ def r_remessa_put(h, con, user, body, q, id):
     rem_edita(user)
     with tx(con):
         r = rem_load(con, id)
+        if not rem_ve_rascunho(user, r):
+            raise ApiError(404, 'Remessa não encontrada.')
         if r['status'] in ('concluida', 'cancelada') and user['perfil'] != 'admin':
             raise ApiError(409, f"Esta remessa está {REM_LABEL[r['status']].lower()}. Só o administrador altera.")
         if int(body.get('version') or 0) != r['version']:
             raise ApiError(409, 'Outra pessoa alterou esta remessa enquanto você editava. Recarregue para ver a versão atual.')
         old = json.loads(r['data'])
         d = rem_limpa(body)
-        falta = rem_falta(d, r['status'])
+        falta = [] if r['status'] == 'rascunho' else rem_falta(d, r['status'])
+        if r['status'] == 'rascunho' and not any(d[k] for k in ('pedido', 'cliente', 'produto')):
+            raise ApiError(422, 'Para salvar o rascunho, preencha ao menos o pedido, o cliente ou o produto.', campos=['pedido'])
         if falta:
             raise ApiError(422, 'Na etapa atual estes campos não podem ficar vazios: ' + ', '.join(l for _, l in falta) + '.', campos=[k for k, _ in falta])
         d['historico'] = old.get('historico', [])
         d['motivoCancelamento'] = old.get('motivoCancelamento', '')
+        d['autorId'] = old.get('autorId')
         mud = [k for k in REM_TEXTOS if (old.get(k) or '') != d[k]]
         if mud:
             rem_hist(d, user, 'Dados alterados')
@@ -1417,8 +1439,12 @@ def r_remessa_status(h, con, user, body, q, id):
     motivo = str(body.get('motivo') or '').strip()[:1000]
     with tx(con):
         r = rem_load(con, id)
+        if not rem_ve_rascunho(user, r):
+            raise ApiError(404, 'Remessa não encontrada.')
         if novo == r['status']:
             return {'remessa': rem_out(con, r)}
+        if novo == 'rascunho':
+            raise ApiError(409, 'Uma remessa registrada não volta a ser rascunho.')
         if r['status'] in ('concluida', 'cancelada') and user['perfil'] != 'admin':
             raise ApiError(403, f"Só o administrador tira uma remessa de “{REM_LABEL[r['status']]}”.")
         d = json.loads(r['data'])
@@ -1431,7 +1457,8 @@ def r_remessa_status(h, con, user, body, q, id):
             if falta:
                 raise ApiError(422, f"Para mover para “{REM_LABEL[novo]}”, preencha: " + ', '.join(l for _, l in falta) + '.',
                                campos=[k for k, _ in falta])
-        acao = f"{REM_LABEL[r['status']]} → {REM_LABEL[novo]}" + (f': {motivo}' if motivo else '')
+        acao = ('Remessa registrada (saiu do rascunho)' if r['status'] == 'rascunho' and novo == 'aguardando'
+                else f"{REM_LABEL[r['status']]} → {REM_LABEL[novo]}" + (f': {motivo}' if motivo else ''))
         rem_hist(d, user, acao)
         con.execute('UPDATE remessas SET status=?, data=?, version=version+1, updated_at=? WHERE id=?',
                     (novo, json.dumps(d, ensure_ascii=False), now_iso(), id))
@@ -1441,10 +1468,11 @@ def r_remessa_status(h, con, user, body, q, id):
 
 @route('DELETE', '/api/remessas/(?P<id>[\\w-]+)')
 def r_remessa_del(h, con, user, body, q, id):
-    if user['perfil'] != 'admin':
-        raise ApiError(403, 'Somente o administrador exclui remessas. Para desistir de uma remessa, cancele-a.')
     with tx(con):
         r = rem_load(con, id)
+        dono = r['status'] == 'rascunho' and json.loads(r['data']).get('autorId') == user['id']
+        if user['perfil'] != 'admin' and not dono:
+            raise ApiError(403, 'Somente o administrador exclui remessas (quem criou pode excluir o próprio rascunho). Para desistir de uma remessa, cancele-a.')
         con.execute('DELETE FROM remessas WHERE id=?', (id,))
         d = json.loads(r['data'])
         audit(con, h, user, 'Remessa conserto', f"Excluiu a remessa {r['numero']}", f"Pedido {d.get('pedido', '')} · {d.get('cliente', '')}", ref=r['numero'])
@@ -1786,15 +1814,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def set_cookie(self, token, clear=False):
         age = 0 if clear else SESSION_DAYS * 86400
-        self._cookie = f'nc_sid={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}'
+        self._cookies = [c for c in getattr(self, '_cookies', []) if not c.startswith('nc_sid=')]
+        self._cookies.append(f'nc_sid={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}')
+
+    def set_auto(self, ligada):
+        """Entrada automática do teste: depois de 'Sair', o navegador volta a pedir login (para testar outros usuários)."""
+        if AUTO_LOGIN:
+            self._cookies = [c for c in getattr(self, '_cookies', []) if not c.startswith('nc_auto=')]
+            self._cookies.append('nc_auto=0; Path=/; SameSite=Strict; Max-Age=' + ('0' if ligada else str(SESSION_DAYS * 86400)))
 
     def send_bytes(self, data, ctype, extra=None, status=200):
         self.send_response(status)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('X-Content-Type-Options', 'nosniff')
-        if getattr(self, '_cookie', None):
-            self.send_header('Set-Cookie', self._cookie)
+        for c in getattr(self, '_cookies', []):
+            self.send_header('Set-Cookie', c)
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1808,10 +1843,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def auth(self, con):
         tok = self.cookie_token()
-        if not tok:
-            return None
         r = con.execute('SELECT u.*, s.expira FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expira>? AND u.ativo=1',
-                        (tok, time.time())).fetchone()
+                        (tok, time.time())).fetchone() if tok else None
+        if not r and AUTO_LOGIN and SimpleCookie(self.headers.get('Cookie') or '').get('nc_auto') is None:
+            # SÓ NO AMBIENTE DE TESTE (--entrada-automatica): entra direto como o usuário indicado, sem senha
+            u = con.execute('SELECT * FROM users WHERE login=? AND ativo=1', (AUTO_LOGIN,)).fetchone()
+            if u:
+                with tx(con):
+                    tok = new_session(con, u['id'])
+                audit(con, self, u, 'Acesso', 'Entrou no sistema (entrada automática do ambiente de teste)')
+                self.set_cookie(tok)
+                r = con.execute('SELECT u.*, s.expira FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?', (tok,)).fetchone()
         if r and r['expira'] - time.time() < SESSION_DAYS * 86400 / 2:
             con.execute('UPDATE sessions SET expira=? WHERE token=?', (time.time() + SESSION_DAYS * 86400, tok))
         if r:
@@ -1864,7 +1906,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(f.read_bytes(), ctype, {'Cache-Control': 'no-cache'})
 
     def dispatch(self, method):
-        self._cookie = None
+        self._cookies = []
         u = urlparse(self.path)
         if u.path.startswith('/api/'):
             self.handle_api(method, u.path, parse_qs(u.query))
@@ -1945,13 +1987,23 @@ def lan_ips():
     return sorted(ip for ip in ips if not ip.startswith('169.254.'))
 
 
+AUTO_LOGIN = None   # login usado pela entrada automática (só no ambiente de teste)
+
+
 def main():
-    global DB_PATH, SERVER_URL
+    global DB_PATH, SERVER_URL, AUTO_LOGIN
     ap = argparse.ArgumentParser(description='Melting · Gestão de Não Conformidades')
     ap.add_argument('--port', type=int, default=8080)
     ap.add_argument('--host', default='0.0.0.0')
     ap.add_argument('--data', default=str(BASE / 'data'), help='pasta do banco de dados')
+    ap.add_argument('--entrada-automatica', metavar='LOGIN', default='',
+                    help='SÓ PARA TESTE: entra direto como este usuário, sem senha. Recusado na porta 8080 e na pasta de dados padrão.')
     a = ap.parse_args()
+    if a.entrada_automatica:
+        if a.port == 8080 or Path(a.data).resolve() == (BASE / 'data').resolve():
+            print('  AVISO: --entrada-automatica ignorada (só vale no ambiente de teste, fora da porta 8080 e do banco oficial).')
+        else:
+            AUTO_LOGIN = a.entrada_automatica
     SERVER_URL = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '', '::') else a.host}:{a.port}"   # usado pelo gerador de PDF
     DB_PATH = Path(a.data).resolve() / 'melting-nc.db'
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1976,6 +2028,8 @@ def main():
     for ip in lan_ips():
         print(f'  Na rede:           http://{ip}:{a.port}')
     print(f'\n  Banco de dados:    {DB_PATH}')
+    if AUTO_LOGIN:
+        print(f'  ENTRADA AUTOMÁTICA (teste): sem senha, como "{AUTO_LOGIN}". Use Sair para entrar com outro usuário.')
     print(f'  Backups diários:   {DB_PATH.parent / "backups"}')
     if oculto:
         print(f'\n  Rodando sem janela. Para parar: parar-servidor.bat\n{line}\n')

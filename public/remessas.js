@@ -8,6 +8,7 @@
 const RM = { lista: null, podeEditar: false, d: null, pend: [], modo: 'quadro', f: { q: '' } };
 const RM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida'];
 const RM_ST = {
+  rascunho:   { label: 'Rascunho',              color: '#64748b' },
   aguardando: { label: 'Aguardando envio',      color: '#94a3b8' },
   enviada:    { label: 'Enviada para conserto', color: '#38bdf8' },
   conserto:   { label: 'Em conserto',           color: '#a78bfa' },
@@ -16,21 +17,17 @@ const RM_ST = {
   cancelada:  { label: 'Cancelada',             color: '#7d8ea3' },
 };
 const RM_OBRIG = { pedido: 'Pedido nº', cliente: 'Cliente', produto: 'Produto / equipamento', defeito: 'Defeito relatado' };
-const RM_ETAPA = {   // o que precisa estar preenchido para a remessa ficar em cada etapa (o servidor confere igual)
-  enviada: { destino: 'Empresa do conserto', nfRemessa: 'NF de remessa', dataEnvio: 'Data de envio' },
-  retornada: { nfRetorno: 'NF de retorno', dataRetorno: 'Data de retorno' },
-  concluida: { dataEntrega: 'Data de entrega ao cliente' },
-};
+const RM_ETAPA = {};   // campos extras exigidos por etapa (hoje nenhum; o servidor confere igual)
 const RM_PROX = {   // botão principal de cada etapa
+  rascunho: ['aguardando', 'Registrar remessa', 'Registrar'],
   aguardando: ['enviada', 'Marcar como enviada', 'Enviar'],
   enviada: ['conserto', 'Confirmar que está em conserto', 'Em conserto'],
-  conserto: ['retornada', 'Registrar retorno', 'Retorno'],
+  conserto: ['retornada', 'Marcar retorno do conserto', 'Retornou'],
   retornada: ['concluida', 'Entregar ao cliente', 'Entregar'],
 };
 const RM_GARANTIA = [['sim', 'Em garantia', '#34d399'], ['nao', 'Fora de garantia', '#f5a524'], ['verificar', 'A verificar', '#94a3b8']];
-const RM_ORC = [['aguardando', 'Aguardando', '#94a3b8'], ['aprovado', 'Aprovado', '#34d399'], ['reprovado', 'Reprovado', '#f43f5e'], ['sem', 'Sem custo', '#38bdf8']];
 const rmPill = k => `<span class="pill" style="--c:${RM_ST[k]?.color || '#94a3b8'}"><i></i>${RM_ST[k]?.label || k}</span>`;
-const rmVazio = () => ({ id: '', numero: '', status: 'aguardando', version: 0, pedido: '', cliente: '', codCliente: '', contato: '', nfCliente: '',
+const rmVazio = () => ({ id: '', numero: '', status: 'rascunho', version: 0, pedido: '', cliente: '', codCliente: '', contato: '', nfCliente: '',
   dataEntrada: todayISO(), produto: '', codigo: '', quantidade: '1', serie: '', garantia: '', defeito: '', servico: '', destino: '', destinoContato: '',
   nfRemessa: '', dataEnvio: '', transporte: '', previsao: '', orcamento: '', orcamentoStatus: '', nfRetorno: '', dataRetorno: '', laudo: '',
   dataEntrega: '', responsavel: S.me.nome, observacoes: '', ncNumero: '', anexos: [], historico: [] });
@@ -43,15 +40,9 @@ function rmFalta(d, st) {
   RM_FLOW.slice(1, i + 1).forEach(et => Object.keys(RM_ETAPA[et] || {}).forEach(k => { if (!String(d[k] || '').trim()) f.push(k); }));
   return f;
 }
+/** Rascunho: basta o pedido, o cliente ou o produto (o servidor confere igual). */
+const rmRascunhoOk = d => ['pedido', 'cliente', 'produto'].some(k => String(d[k] || '').trim());
 const rmRotulo = k => RM_OBRIG[k] || Object.values(RM_ETAPA).find(e => e[k])?.[k] || k;
-/** Selo de retorno previsto (só enquanto está fora: enviada / em conserto). */
-function rmPrazo(r) {
-  if (!['enviada', 'conserto'].includes(r.status) || !r.previsao) return '';
-  const dd = dayDiff(todayISO(), r.previsao);
-  const cls = dd < 0 ? 'late' : dd <= 3 ? 'soon' : 'ok';
-  const txt = dd < 0 ? `${-dd} dia${dd === -1 ? '' : 's'} atrasada` : dd === 0 ? 'Retorna hoje' : `Retorno em ${dd} dia${dd === 1 ? '' : 's'}`;
-  return `<span class="kprazo ${cls}" title="Retorno previsto em ${fmtD(r.previsao)}">${icon('clock')}${txt}</span>`;
-}
 
 async function rmCarregaLista() {
   const r = await api('GET', '/remessas');
@@ -84,7 +75,7 @@ function drawRemessas() {
       </div>
       <span class="sp" style="flex:1"></span>${novo}
     </div>
-    ${RM.modo === 'quadro' && RM.podeEditar ? '<p class="muted" style="margin:-4px 0 12px;font-size:13px">Arraste um cartão para mudar a remessa de etapa. O sistema pede o que faltar (NF, datas) antes de mover.</p>' : ''}
+    ${RM.modo === 'quadro' && RM.podeEditar ? '<p class="muted" style="margin:-4px 0 12px;font-size:13px">Arraste um cartão para mudar a remessa de etapa. Cancelar pede o motivo.</p>' : ''}
     <div id="rm-body"></div>`;
   drawRemessasCorpo();
 }
@@ -97,28 +88,28 @@ function drawRemessasCorpo() {
   const rows = rmFiltradas();
   if (RM.modo === 'lista') {
     box.innerHTML = `<div class="result-info"><span><b style="color:var(--text)">${rows.length}</b> de ${RM.lista.length} remessa${RM.lista.length === 1 ? '' : 's'}</span></div>
-      <div class="card table-wrap"><table class="tbl pf-tbl"><thead><tr><th>Nº</th><th>Pedido</th><th>Cliente / produto</th><th class="hide-m">Conserto em</th><th class="hide-m">Envio</th><th class="hide-m">Retorno previsto</th><th>Etapa</th></tr></thead><tbody>
+      <div class="card table-wrap"><table class="tbl pf-tbl"><thead><tr><th>Nº</th><th>Pedido</th><th>Cliente / produto</th><th class="hide-m">Recebido em</th><th class="hide-m">Atualizada</th><th>Etapa</th></tr></thead><tbody>
       ${rows.map(r => `<tr data-ract="open" data-id="${r.id}">
         <td class="num">${esc(r.numero)}</td><td class="nowrap"><b>${esc(r.pedido)}</b></td>
         <td class="tt">${esc(r.cliente)}<small>${esc(r.produto)}${r.serie ? ` · série ${esc(r.serie)}` : ''}</small></td>
-        <td class="hide-m">${esc(r.destino || '—')}</td><td class="hide-m nowrap">${fmtD(r.dataEnvio)}</td>
-        <td class="hide-m nowrap">${r.previsao ? fmtD(r.previsao) : '—'} ${rmPrazo(r)}</td><td>${rmPill(r.status)}</td></tr>`).join('')
-        || '<tr><td colspan="7"><div class="empty-mini" style="margin:10px">Nenhuma remessa com essa busca.</div></td></tr>'}
+        <td class="hide-m nowrap">${fmtD(r.dataEntrada)}</td>
+        <td class="hide-m nowrap">${fmtD(r.updatedAt)}</td><td>${rmPill(r.status)}</td></tr>`).join('')
+        || '<tr><td colspan="6"><div class="empty-mini" style="margin:10px">Nenhuma remessa com essa busca.</div></td></tr>'}
       </tbody></table></div>`;
     return;
   }
-  const cols = [...RM_FLOW, 'cancelada'];
-  box.innerHTML = `<div class="kanban rm-kanban">${cols.map(k => {
-    const list = rows.filter(r => r.status === k).sort((a, b) => (a.previsao || '9').localeCompare(b.previsao || '9') || b.numero.localeCompare(a.numero));
+  // a coluna Rascunho só aparece quando há rascunho visível (seus ou, para a gestão/Qualidade, de todos)
+  const cols = [...(rows.some(r => r.status === 'rascunho') ? ['rascunho'] : []), ...RM_FLOW, 'cancelada'];
+  box.innerHTML = `<div class="kanban rm-kanban" style="grid-template-columns:repeat(${cols.length}, minmax(${cols.length > 6 ? 148 : 170}px,1fr))">${cols.map(k => {
+    const list = rows.filter(r => r.status === k).sort((a, b) => b.numero.localeCompare(a.numero));
     const shown = k === 'concluida' || k === 'cancelada' ? list.slice(0, 15) : list;
     return `<div class="kcol" data-col="${k}">
       <div class="kcol-h" style="--c:${RM_ST[k].color}">${RM_ST[k].label}<span>${list.length}</span></div>
       ${shown.map(r => `<div class="kcard rm-card" draggable="${RM.podeEditar && (!rmFechada(r) || isAdmin())}" data-ract="open" data-id="${r.id}" style="--sc:${RM_ST[r.status].color}">
-        <div class="khead"><span class="num">${esc(r.numero)}</span>${rmPrazo(r)}</div>
-        <div class="rm-ped">Pedido <b>${esc(r.pedido)}</b></div>
-        <div class="kcli" title="Cliente">${icon('building')}<span>${esc((r.cliente || '').toUpperCase())}</span></div>
+        <div class="khead"><span class="num">${esc(r.numero)}</span></div>
+        <div class="rm-ped">Pedido <b>${esc(r.pedido || "—")}</b></div>
+        ${r.cliente ? `<div class="kcli" title="Cliente">${icon('building')}<span>${esc(r.cliente.toUpperCase())}</span></div>` : ''}
         <span class="tt">${esc(r.produto)}${r.quantidade && r.quantidade !== '1' ? ` <small>(${esc(r.quantidade)})</small>` : ''}</span>
-        ${r.destino ? `<div class="rm-dest" title="Empresa do conserto">${icon('truck')}<span>${esc(r.destino)}</span></div>` : ''}
         ${k === 'cancelada' && r.motivoCancelamento ? `<div class="rm-motivo" title="Motivo do cancelamento">${esc(r.motivoCancelamento)}</div>` : ''}
         <div class="meta kfoot"><span class="kdata" title="Recebido do cliente em">${icon('calendar')}${fmtD(r.dataEntrada)}</span>${r.nAnexos ? `<span title="Anexos">${icon('file')}${r.nAnexos}</span>` : ''}${r.garantia === 'sim' ? '<span class="tag">Garantia</span>' : ''}</div>
       </div>`).join('')}
@@ -145,6 +136,7 @@ function drawRemessasCorpo() {
 /** Muda a etapa. Se faltar algo (NF, datas), abre o formulário com os campos marcados. Devolve a remessa atualizada. */
 async function rmMover(r, novo) {
   let motivo = '';
+  if (novo === 'rascunho') { toast('Uma remessa registrada não volta a ser rascunho', 'err'); return null; }
   if (novo === 'cancelada') {
     motivo = await askText('Cancelar remessa', `Cancelar a remessa <b>${esc(r.numero)}</b> do pedido <b>${esc(r.pedido)}</b>? Ela vai para a coluna Cancelada com o motivo.`, 'Motivo do cancelamento');
     if (motivo == null) return null;
@@ -198,7 +190,7 @@ function rmSeg(label, k, itens) {
 }
 const rmSec = (ic, titulo, sub, corpo, extra = '') => `<section class="card sec pf-sec ${extra}"><header class="sec-h"><span class="sec-n">${icon(ic)}</span><div><h3>${titulo}</h3><p>${sub}</p></div></header><div class="sec-b">${corpo}</div></section>`;
 function rmStepper(d) {
-  if (d.status === 'cancelada') return '';
+  if (d.status === 'cancelada' || d.status === 'rascunho') return '';
   const ci = RM_FLOW.indexOf(d.status), fin = d.status === 'concluida';
   return `<ol class="card stepper">${RM_FLOW.map((k, i) => `<li class="${i < ci || fin ? 'done' : i === ci ? 'current' : ''}"><span class="dot">${i < ci || fin ? icon('check') : i + 1}</span><span class="lbl">${RM_ST[k].label}</span></li>`).join('')}</ol>`;
 }
@@ -213,7 +205,7 @@ function rmAnexosHTML() {
         <div class="thumb" ${p.tipo.startsWith('image/') ? `style="background-image:url('${p.data}')"` : ''}>${p.tipo.startsWith('image/') ? '' : icon('file')}</div>
         <div class="nm">${esc(p.nome)}<small>será enviado ao registrar</small></div>
         <button class="icon-btn danger" data-ract="del-pend" data-i="${i}" title="Remover" aria-label="Remover ${esc(p.nome)}">${icon('trash')}</button></div>`).join('');
-  const drop = ed ? `<label class="drop" id="rm-drop">${icon('upload')}<span><b>Adicionar arquivos</b><br>clique ou arraste aqui</span><span style="font-size:11px;color:var(--dim)">NF, fotos do item, orçamento · imagens ou PDF</span><input type="file" id="rm-file" multiple accept="image/*,application/pdf" hidden></label>` : '';
+  const drop = ed ? `<label class="drop" id="rm-drop">${icon('upload')}<span><b>Adicionar arquivos</b><br>clique ou arraste aqui</span><span style="font-size:11px;color:var(--dim)">NF, fotos do item, laudo · imagens ou PDF</span><input type="file" id="rm-file" multiple accept="image/*,application/pdf" hidden></label>` : '';
   return `<div class="anexos">${itens}${drop}</div>${!itens && !ed ? '<div class="empty-mini">Nenhum anexo.</div>' : ''}`;
 }
 function drawRemessa() {
@@ -222,17 +214,16 @@ function drawRemessa() {
   const ncs = [...S.ncs].sort((a, b) => (b.numero || '').localeCompare(a.numero || ''));
   let banner = '';
   if (d.status === 'cancelada') banner = `<div class="banner mute">${icon('ban')}<div>Remessa <b>cancelada</b>. Motivo: ${esc(d.motivoCancelamento || '—')}${isAdmin() ? ' · O administrador pode reativá-la.' : ''}</div></div>`;
-  else if (d.status === 'concluida') banner = `<div class="banner ok">${icon('checkc')}<div>Item <b>entregue ao cliente</b> em ${fmtD(d.dataEntrega)}. Remessa concluída.</div></div>`;
+  else if (d.status === 'concluida') banner = `<div class="banner ok">${icon('checkc')}<div>Item <b>entregue ao cliente</b>. Remessa concluída.</div></div>`;
+  else if (d.status === 'rascunho' && d.id) banner = `<div class="banner info">${icon('edit')}<div>Este é um <b>rascunho</b>: só quem criou e a gestão/Qualidade veem. Quando estiver completo, clique em <b>Registrar remessa</b> para ela entrar no quadro.</div></div>`;
   else if (!RM.podeEditar) banner = `<div class="banner mute">${icon('lock')}<div>Você está <b>consultando</b> esta remessa.</div></div>`;
   const sec1 = rmSec('building', 'Cliente e pedido', 'De quem é o item e a qual pedido se refere.', `<div class="grid">
       ${rmFld('Pedido nº', 'pedido', { req: true, ph: 'Ex.: 34.521' })}
       ${rmFld('Cliente', 'cliente', { req: true, cls: 'c2', ph: 'Razão social' })}
-      ${rmFld('Cód. cliente', 'codCliente')}
-      ${rmFld('Contato', 'contato', { cls: 'c2', ph: 'Nome e telefone ou e-mail' })}
       ${rmFld('NF do cliente', 'nfCliente', { ph: 'NF com que o item chegou' })}
       ${rmFld('Recebido do cliente em', 'dataEntrada', { type: 'date' })}
-      <label class="fld c2"><span>Não conformidade relacionada</span><select data-rm="ncNumero"><option value="">Nenhuma</option>${ncs.map(n => `<option value="${esc(n.numero)}" ${n.numero === d.ncNumero ? 'selected' : ''}>${esc(n.numero)} · ${esc((n.cliente || n.titulo || '').slice(0, 50))}</option>`).join('')}${d.ncNumero && !ncs.some(n => n.numero === d.ncNumero) ? `<option selected>${esc(d.ncNumero)}</option>` : ''}</select><small class="fld-help">Opcional, quando o conserto vem de uma NC.</small></label>
-      ${rmFld('Responsável', 'responsavel', { cls: 'c2', list: 'rm-pessoas', help: 'Quem acompanha esta remessa.' })}
+      ${rmFld('Responsável', 'responsavel', { cls: 'c3', list: 'rm-pessoas', help: 'Quem acompanha esta remessa.' })}
+      <label class="fld c4"><span>Não conformidade relacionada</span><select data-rm="ncNumero"><option value="">Nenhuma</option>${ncs.map(n => `<option value="${esc(n.numero)}" ${n.numero === d.ncNumero ? 'selected' : ''}>${esc(n.numero)} · ${esc((n.cliente || n.titulo || '').slice(0, 50))}</option>`).join('')}${d.ncNumero && !ncs.some(n => n.numero === d.ncNumero) ? `<option selected>${esc(d.ncNumero)}</option>` : ''}</select><small class="fld-help">Opcional, quando o conserto vem de uma NC.</small></label>
     </div>`);
   const sec2 = rmSec('cog', 'Item para conserto', 'O que vai para conserto e qual é o problema.', `<div class="grid">
       ${rmFld('Produto / equipamento', 'produto', { req: true, cls: 'c2', ph: 'Descrição do item' })}
@@ -243,26 +234,7 @@ function drawRemessa() {
       ${rmFld('Defeito relatado', 'defeito', { type: 'textarea', req: true, cls: 'c4', ph: 'O que o cliente relatou: falha, quando ocorreu, condições de uso.' })}
       ${rmFld('Serviço solicitado', 'servico', { type: 'textarea', cls: 'c4', rows: 2, ph: 'Ex.: revisão completa, troca de vedações, teste de pressão.' })}
     </div>`);
-  const sec3 = rmSec('truck', 'Envio para conserto', 'Para onde o item foi e quando deve voltar. Necessário para marcar como enviada.', `<div class="grid">
-      ${rmFld('Empresa do conserto', 'destino', { cls: 'c2', ph: 'Assistência técnica / fornecedor' })}
-      ${rmFld('Contato da empresa', 'destinoContato', { cls: 'c2' })}
-      ${rmFld('NF de remessa', 'nfRemessa', { ph: 'NF de remessa para conserto' })}
-      ${rmFld('Data de envio', 'dataEnvio', { type: 'date' })}
-      ${rmFld('Transporte', 'transporte', { ph: 'Transportadora, retirada, motoboy…' })}
-      ${rmFld('Retorno previsto', 'previsao', { type: 'date' })}
-    </div>`);
-  const sec4 = rmSec('money', 'Orçamento', 'Valor do conserto e se o cliente aprovou.', `<div class="grid">
-      ${rmFld('Valor do orçamento (R$)', 'orcamento', { ph: '0,00', attrs: 'inputmode="decimal"' })}
-      <div class="c3">${rmSeg('Situação do orçamento', 'orcamentoStatus', RM_ORC)}</div>
-    </div>`);
-  const sec5 = rmSec('checkc', 'Retorno e entrega', 'Quando o item voltou, o que foi feito e quando foi entregue ao cliente.', `<div class="grid">
-      ${rmFld('NF de retorno', 'nfRetorno')}
-      ${rmFld('Data de retorno', 'dataRetorno', { type: 'date' })}
-      ${rmFld('Entregue ao cliente em', 'dataEntrega', { type: 'date' })}
-      <span></span>
-      ${rmFld('Serviço executado / laudo', 'laudo', { type: 'textarea', cls: 'c4', ph: 'O que a empresa do conserto fez, peças trocadas, testes, garantia do serviço.' })}
-    </div>`);
-  const secAnx = rmSec('upload', 'Anexos', 'NF de remessa e retorno, fotos do item, orçamento.', `<div id="rm-anexos">${rmAnexosHTML()}</div>`);
+  const secAnx = rmSec('upload', 'Anexos', 'NF do cliente, fotos do item, laudo.', `<div id="rm-anexos">${rmAnexosHTML()}</div>`);
   const secObs = rmSec('edit', 'Observações', 'Qualquer informação útil para quem acompanha.', rmFld('Observações', 'observacoes', { type: 'textarea', rows: 3 }));
   v.innerHTML = `
     <div class="ed-head">
@@ -270,14 +242,14 @@ function drawRemessa() {
       <div class="ed-title">
         <div class="ed-num">${d.numero ? esc(d.numero) : 'Remessa para conserto'} ${d.id ? rmPill(d.status) : ''}</div>
         <h2>${d.pedido ? 'Pedido ' + esc(d.pedido) : 'Nova remessa'}${d.cliente ? ` · ${esc(d.cliente)}` : ''}</h2>
-        <div class="ed-meta">${d.id ? `Registrada em ${fmtDT(d.criadoEm)} por ${esc(d.criadoPor || '—')} · Atualizada ${fmtDT(d.updatedAt)}` : 'Preencha o cliente, o pedido e o item. Envio, orçamento e retorno são preenchidos depois, conforme a remessa anda.'}</div>
+        <div class="ed-meta">${d.id ? `${d.status === 'rascunho' ? 'Rascunho criado' : 'Registrada'} em ${fmtDT(d.criadoEm)} por ${esc(d.criadoPor || '—')} · Atualizada ${fmtDT(d.updatedAt)}` : 'Preencha o cliente, o pedido e o item. Depois, acompanhe a remessa pelas etapas do quadro.'}</div>
       </div>
     </div>
     ${d.id ? rmStepper(d) : ''}
     ${banner}
     <fieldset class="lock pf-form" ${ed ? '' : 'disabled'}>
       ${sec1}${sec2}${secAnx}
-      ${nova ? `<div class="sec-prox card"><b>Depois de registrar</b><p>As etapas <b>Envio para conserto</b>, <b>Orçamento</b> e <b>Retorno e entrega</b> aparecem aqui para serem preenchidas conforme a remessa anda.</p></div>` : sec3 + sec4 + sec5 + secObs}
+      ${secObs}
     </fieldset>
     <datalist id="rm-pessoas">${(S.pessoas || []).map(p => `<option value="${esc(p.nome || p)}">`).join('')}</datalist>
     ${d.id ? rmSec('clock', 'Histórico', 'Quem registrou, alterou e mudou a etapa.', `<ol class="pf-hist">${[...(d.historico || [])].reverse().map(e => `<li><b>${esc(e.acao)}</b><span>${esc(e.usuario)} · ${fmtDT(e.data)}</span></li>`).join('') || '<li>Sem eventos.</li>'}</ol>`) : ''}
@@ -288,8 +260,11 @@ function rmBarHTML() {
   const d = RM.d, ed = rmEdita();
   let b = `<span class="dirty ${S.dirty ? 'on' : ''}" id="rm-dirty">● Alterações não salvas</span><div class="sp"></div>`;
   if (!RM.podeEditar) return b;
-  if (isAdmin() && d.id) b += `<button class="icon-btn danger" data-ract="del" title="Excluir remessa" aria-label="Excluir remessa">${icon('trash')}</button>`;
-  if (!d.id) return b + `<button class="btn btn-primary" data-ract="salvar">${icon('save')}<span class="lg">Registrar remessa</span><span class="sm">Registrar</span></button>`;
+  const rasc = d.status === 'rascunho';
+  if (d.id && (isAdmin() || (rasc && d.criadoPor === S.me.nome))) b += `<button class="icon-btn danger" data-ract="del" title="${rasc ? 'Excluir rascunho' : 'Excluir remessa'}" aria-label="${rasc ? 'Excluir rascunho' : 'Excluir remessa'}">${icon('trash')}</button>`;
+  const btRasc = `<button class="btn btn-secondary" data-ract="rascunho">${icon('save')}<span class="lg">Salvar rascunho</span><span class="sm">Rascunho</span></button>`;
+  if (!d.id) return b + btRasc + `<button class="btn btn-primary" data-ract="salvar">${icon('check')}<span class="lg">Registrar remessa</span><span class="sm">Registrar</span></button>`;
+  if (rasc) return b + btRasc + `<button class="btn btn-primary" data-ract="avancar">${icon('check')}<span class="lg">Registrar remessa</span><span class="sm">Registrar</span></button>`;
   if (rmFechada(d)) return b + (isAdmin() ? `<button class="btn btn-secondary" data-ract="reativar">${icon('rotate')}<span class="lg">${d.status === 'cancelada' ? 'Reativar remessa' : 'Reabrir remessa'}</span><span class="sm">Reabrir</span></button>` + (ed ? `<button class="btn btn-secondary" data-ract="salvar">${icon('save')}<span>Salvar</span></button>` : '') : '');
   b += `<button class="btn btn-ghost" data-ract="cancelar">${icon('ban')}<span class="lg">Cancelar remessa</span><span class="sm">Cancelar</span></button>
     <button class="btn btn-secondary" data-ract="salvar">${icon('save')}<span>Salvar</span></button>`;
@@ -330,11 +305,17 @@ async function rmAddArquivos(files) {
   }
   $('#rm-anexos').innerHTML = rmAnexosHTML(); rmBindDrop();
 }
-async function rmSalvar({ silent } = {}) {
+async function rmSalvar({ silent, rascunho } = {}) {
   const d = RM.d;
-  const falta = rmFalta(d, d.id ? d.status : 'aguardando');
-  if (falta.length) { rmMarca(falta); toast('Preencha: ' + falta.map(rmRotulo).join(', '), 'err'); return false; }
-  const body = { ...d }; delete body.anexos; delete body.historico;
+  const comoRasc = d.id ? d.status === 'rascunho' : !!rascunho;
+  if (comoRasc) {
+    if (!rmRascunhoOk(d)) { rmMarca(['pedido']); toast('Para salvar o rascunho, preencha ao menos o pedido, o cliente ou o produto', 'err'); return false; }
+  } else {
+    const falta = rmFalta(d, d.id ? d.status : 'aguardando');
+    if (falta.length) { rmMarca(falta); toast('Preencha: ' + falta.map(rmRotulo).join(', '), 'err'); return false; }
+  }
+  $$('[data-rmfld].invalid').forEach(el => el.classList.remove('invalid'));
+  const body = { ...d, rascunho: comoRasc }; delete body.anexos; delete body.historico;
   try {
     const nova = !d.id;
     const r = nova ? await api('POST', '/remessas', body) : await api('PUT', '/remessas/' + d.id, body);
@@ -348,7 +329,7 @@ async function rmSalvar({ silent } = {}) {
     }
     rmSujo(false);
     if (nova) { S.skip = true; location.hash = '#/remessa/' + RM.d.id; S.lastHash = location.hash; }
-    if (!silent) { toast(nova ? `Remessa ${RM.d.numero} registrada` : 'Remessa salva'); drawRemessa(); }
+    if (!silent) { toast(comoRasc ? `Rascunho ${RM.d.numero} salvo` : nova ? `Remessa ${RM.d.numero} registrada` : 'Remessa salva'); drawRemessa(); }
     return true;
   } catch (e) {
     toast(e.message, 'err');
@@ -387,6 +368,7 @@ document.addEventListener('click', async e => {
       RM.modo = t.dataset.m; try { localStorage.setItem('nc-rm-modo', RM.modo); } catch { /* ignora */ }
       drawRemessas(); break;
     case 'salvar': rmSalvar(); break;
+    case 'rascunho': rmSalvar({ rascunho: true }); break;
     case 'avancar': {
       const [novo] = RM_PROX[d.status];
       const falta = rmFalta(d, novo);

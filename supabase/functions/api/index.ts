@@ -14,7 +14,7 @@ import postgres from 'npm:postgres@3.4.5';
 import { Buffer } from 'node:buffer';
 import { enviarSenha } from './email.ts';
 
-const VERSAO = '2.4-supabase';
+const VERSAO = '2.5-supabase';
 const SESSION_DAYS = 14;
 const MAX_BODY = 25 * 1024 * 1024;
 const MAX_FILE = 8 * 1024 * 1024;
@@ -1110,7 +1110,7 @@ route('GET', `/api/pareceres/${ID}/pdf`, async ({ user, params: { id } }) => {
 // Itens do cliente enviados para conserto (assistência técnica / fornecedor) e o retorno até a entrega ao cliente.
 // Etapas: aguardando -> enviada -> conserto -> retornada -> concluida (+ cancelada, com motivo).
 const REM_FLOW = ['aguardando', 'enviada', 'conserto', 'retornada', 'concluida'];
-const REM_LABEL: Record<string, string> = { aguardando: 'Aguardando envio', enviada: 'Enviada para conserto', conserto: 'Em conserto',
+const REM_LABEL: Record<string, string> = { rascunho: 'Rascunho', aguardando: 'Aguardando envio', enviada: 'Enviada para conserto', conserto: 'Em conserto',
   retornada: 'Retornou do conserto', concluida: 'Entregue ao cliente', cancelada: 'Cancelada' };
 const REM_EDITA = ['admin', 'qualidade', 'colaborador'];   // o Gestor só consulta
 const REM_TEXTOS = ['pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', 'dataEntrada', 'produto', 'codigo', 'quantidade', 'serie',
@@ -1119,10 +1119,8 @@ const REM_TEXTOS = ['pedido', 'cliente', 'codCliente', 'contato', 'nfCliente', '
   'ncNumero'];
 const REM_OBRIG: [string, string][] = [['pedido', 'Pedido nº'], ['cliente', 'Cliente'], ['produto', 'Produto / equipamento'], ['defeito', 'Defeito relatado']];
 // o que precisa estar preenchido para a remessa ficar em cada etapa (acumulativo)
-const REM_ETAPA: Record<string, [string, string][]> = {
-  enviada: [['destino', 'Empresa do conserto'], ['nfRemessa', 'NF de remessa'], ['dataEnvio', 'Data de envio']],
-  retornada: [['nfRetorno', 'NF de retorno'], ['dataRetorno', 'Data de retorno']],
-  concluida: [['dataEntrega', 'Data de entrega ao cliente']] };
+const REM_ETAPA: Record<string, [string, string][]> = {};   // sem campos extras por etapa (envio, orçamento e retorno saíram do formulário)
+const REM_RASC_MSG = 'Para salvar o rascunho, preencha ao menos o pedido, o cliente ou o produto.';
 
 function remEdita(user: Any) {
   if (!REM_EDITA.includes(user.perfil)) throw new ApiError(403, 'O perfil Gestor só consulta as remessas para conserto.');
@@ -1137,6 +1135,14 @@ async function remLoad(db: Db, rid: string) {
   if (!r) throw new ApiError(404, 'Remessa não encontrada.');
   return r;
 }
+/** bool() do Python (lista/objeto vazio contam como falso). */
+const pyBool = (v: Any) => !!v && !(Array.isArray(v) && !v.length) && !(isObj(v) && !Object.keys(v).length);
+function remVeRascunho(user: Any, r: Any) {
+  // Rascunho: só quem criou e Administrador, Gestor e Qualidade veem (como a NC em rascunho).
+  if (r.status !== 'rascunho' || ['admin', 'gestor', 'qualidade'].includes(user.perfil)) return true;
+  return (r.data || {}).autorId === user.id;
+}
+const remRascunhoOk = (d: Any) => ['pedido', 'cliente', 'produto'].some(k => d[k]);
 function remFalta(d: Any, status: string) {
   // Campos que faltam para a remessa estar na etapa `status`.
   const vazio = (k: string) => !str(d[k] || '').trim();
@@ -1173,29 +1179,40 @@ const remFaltaMsg = (falta: [string, string][]) => falta.map(([, l]) => l).join(
 route('GET', '/api/remessas', async ({ user }) => {
   const rows = await sql`select * from nc.remessas order by ano desc, seq desc`;
   const remessas = [];
-  for (const r of rows) remessas.push(await remOut(sql, r, false));
+  for (const r of rows) if (remVeRascunho(user, r)) remessas.push(await remOut(sql, r, false));
   return { remessas, podeEditar: REM_EDITA.includes(user.perfil) };
 });
 
-route('GET', `/api/remessas/${ID}`, async ({ params: { id } }) => ({ remessa: await remOut(sql, await remLoad(sql, id)) }));
+route('GET', `/api/remessas/${ID}`, async ({ user, params: { id } }) => {
+  const r = await remLoad(sql, id);
+  if (!remVeRascunho(user, r)) throw new ApiError(404, 'Remessa não encontrada.');
+  return { remessa: await remOut(sql, r) };
+});
 
 route('POST', '/api/remessas', async ({ user, body, ip }) => {
   remEdita(user);
   const d = remLimpa(body);
   d.dataEntrada = d.dataEntrada || today();
   d.responsavel = d.responsavel || user.nome;
-  const falta = remFalta(d, 'aguardando');
-  if (falta.length) throw new ApiError(422, 'Preencha: ' + remFaltaMsg(falta) + '.', { campos: falta.map(([k]) => k) });
+  d.autorId = user.id;
+  const rascunho = pyBool(body.rascunho);
+  if (rascunho) {
+    if (!remRascunhoOk(d)) throw new ApiError(422, REM_RASC_MSG, { campos: ['pedido'] });
+  } else {
+    const falta = remFalta(d, 'aguardando');
+    if (falta.length) throw new ApiError(422, 'Preencha: ' + remFaltaMsg(falta) + '.', { campos: falta.map(([k]) => k) });
+  }
+  const status = rascunho ? 'rascunho' : 'aguardando';
   const ano = parseInt(today().slice(0, 4), 10);
   const rid = tokenHex(8);
   await tx(async t => {
     const [m] = await t`select coalesce(max(seq),0)::int s from nc.remessas where ano=${ano}`;
     const seq = m.s + 1;
     const numero = `REM-${ano}-${String(seq).padStart(3, '0')}`;
-    remHist(d, user, 'Remessa registrada');
+    remHist(d, user, rascunho ? 'Rascunho salvo' : 'Remessa registrada');
     await t`insert into nc.remessas(id,numero,ano,seq,status,version,criado_em,criado_por,updated_at,data)
-      values(${rid},${numero},${ano},${seq},'aguardando',1,${nowIso()},${user.nome},${nowIso()},${t.json(d)})`;
-    await audit(t, ip, user, 'Remessa conserto', `Registrou a remessa ${numero}`, `Pedido ${d.pedido} · ${d.cliente}`, numero);
+      values(${rid},${numero},${ano},${seq},${status},1,${nowIso()},${user.nome},${nowIso()},${t.json(d)})`;
+    await audit(t, ip, user, 'Remessa conserto', `${rascunho ? 'Salvou o rascunho da' : 'Registrou a'} remessa ${numero}`, `Pedido ${d.pedido} · ${d.cliente}`, numero);
   });
   return { remessa: await remOut(sql, await remLoad(sql, rid)) };
 });
@@ -1204,6 +1221,7 @@ route('PUT', `/api/remessas/${ID}`, async ({ user, body, params: { id }, ip }) =
   remEdita(user);
   await tx(async t => {
     const r = await remLoad(t, id);
+    if (!remVeRascunho(user, r)) throw new ApiError(404, 'Remessa não encontrada.');
     if ((r.status === 'concluida' || r.status === 'cancelada') && user.perfil !== 'admin') {
       throw new ApiError(409, `Esta remessa está ${REM_LABEL[r.status].toLowerCase()}. Só o administrador altera.`);
     }
@@ -1212,12 +1230,14 @@ route('PUT', `/api/remessas/${ID}`, async ({ user, body, params: { id }, ip }) =
     }
     const old = r.data || {};
     const d = remLimpa(body);
-    const falta = remFalta(d, r.status);
+    const falta = r.status === 'rascunho' ? [] : remFalta(d, r.status);
+    if (r.status === 'rascunho' && !remRascunhoOk(d)) throw new ApiError(422, REM_RASC_MSG, { campos: ['pedido'] });
     if (falta.length) {
       throw new ApiError(422, 'Na etapa atual estes campos não podem ficar vazios: ' + remFaltaMsg(falta) + '.', { campos: falta.map(([k]) => k) });
     }
     d.historico = old.historico ?? [];
     d.motivoCancelamento = old.motivoCancelamento ?? '';
+    d.autorId = old.autorId ?? null;
     const mud = REM_TEXTOS.filter(k => (old[k] || '') !== d[k]);
     if (mud.length) {
       remHist(d, user, 'Dados alterados');
@@ -1236,7 +1256,9 @@ route('POST', `/api/remessas/${ID}/status`, async ({ user, body, params: { id },
   const motivo = sliceCp(pyStr(body.motivo || '').trim(), 0, 1000);
   return await tx(async t => {
     const r = await remLoad(t, id);
+    if (!remVeRascunho(user, r)) throw new ApiError(404, 'Remessa não encontrada.');
     if (novo === r.status) return { remessa: await remOut(t, r) };
+    if (novo === 'rascunho') throw new ApiError(409, 'Uma remessa registrada não volta a ser rascunho.');
     if ((r.status === 'concluida' || r.status === 'cancelada') && user.perfil !== 'admin') {
       throw new ApiError(403, `Só o administrador tira uma remessa de “${REM_LABEL[r.status]}”.`);
     }
@@ -1250,7 +1272,8 @@ route('POST', `/api/remessas/${ID}/status`, async ({ user, body, params: { id },
         throw new ApiError(422, `Para mover para “${REM_LABEL[novo]}”, preencha: ` + remFaltaMsg(falta) + '.', { campos: falta.map(([k]) => k) });
       }
     }
-    const acao = `${REM_LABEL[r.status]} → ${REM_LABEL[novo]}` + (motivo ? `: ${motivo}` : '');
+    const acao = r.status === 'rascunho' && novo === 'aguardando' ? 'Remessa registrada (saiu do rascunho)'
+      : `${REM_LABEL[r.status]} → ${REM_LABEL[novo]}` + (motivo ? `: ${motivo}` : '');
     remHist(d, user, acao);
     await t`update nc.remessas set status=${novo}, data=${t.json(d)}, version=version+1, updated_at=${nowIso()} where id=${id}`;
     await audit(t, ip, user, 'Remessa conserto', sliceCp(`Remessa ${r.numero}: ${acao}`, 0, 300), `Pedido ${d.pedido ?? ''}`, r.numero);
@@ -1259,9 +1282,12 @@ route('POST', `/api/remessas/${ID}/status`, async ({ user, body, params: { id },
 });
 
 route('DELETE', `/api/remessas/${ID}`, async ({ user, params: { id }, ip }) => {
-  if (user.perfil !== 'admin') throw new ApiError(403, 'Somente o administrador exclui remessas. Para desistir de uma remessa, cancele-a.');
   await tx(async t => {
     const r = await remLoad(t, id);
+    const dono = r.status === 'rascunho' && (r.data || {}).autorId === user.id;
+    if (user.perfil !== 'admin' && !dono) {
+      throw new ApiError(403, 'Somente o administrador exclui remessas (quem criou pode excluir o próprio rascunho). Para desistir de uma remessa, cancele-a.');
+    }
     await t`delete from nc.remessas where id=${id}`;
     const d = r.data || {};
     await audit(t, ip, user, 'Remessa conserto', `Excluiu a remessa ${r.numero}`, `Pedido ${d.pedido ?? ''} · ${d.cliente ?? ''}`, r.numero);
